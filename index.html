@@ -526,8 +526,10 @@ const DB = {
     if (patch.price !== undefined) payload.price = patch.price;
     if (patch.time !== undefined) payload.time = patch.time;
     if (patch.status !== undefined) payload.status = patch.status;
-    const { error } = await supabaseClient.from("appointments").update(payload).eq("id", apptId);
+    if (patch.endTime !== undefined) payload.end_time = patch.endTime;
+    const { data, error } = await supabaseClient.from("appointments").update(payload).eq("id", apptId).select();
     if (error) throw error;
+    if (!data || data.length === 0) throw new Error("O banco não gravou a alteração");
   },
   async deleteAppointment(apptId) {
     const { error } = await supabaseClient.from("appointments").delete().eq("id", apptId);
@@ -1458,7 +1460,8 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
   const saveAppt = async (data) => {
       const { serviceIds, ...rest } = data;
       const ids = serviceIds && serviceIds.length > 0 ? serviceIds : [data.serviceId];
-    const conflito = studio.appointments.some(a =>
+      const fresh = await DB.listAppointments(studio.id);
+      const conflito = fresh.some(a =>
         a.date === rest.date &&
         a.status !== "cancelado" &&
         (!editing || (a.id !== editing.id && a.groupId !== (editing.groupId || editing.id))) &&
@@ -1496,6 +1499,7 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
         updateStudio({ ...studio, appointments: appts });
         toast("Agendamento criado");
       }
+      updateStudio({ ...studio, appointments: await DB.listAppointments(studio.id) });
       setModalOpen(false);
       setEditing(null);
     };
@@ -1635,7 +1639,7 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
         </Field>
         <button className="btn btn-primary btn-block" onClick={saveBlock} style={{ marginTop: 8, background: "var(--danger)", borderColor: "var(--danger)" }}>Confirmar bloqueio</button>
       </Modal>}
-      {modalOpen && <AppointmentModal studio={studio} editing={editing} onClose={() => { setModalOpen(false); setEditing(null); }} onSave={saveAppt} initialDate={selectedDate} />}
+      {modalOpen && <AppointmentModal studio={studio} editing={editing} onClose={() => { setModalOpen(false); setEditing(null); }} onSave={async (d) => { try { await saveAppt(d); } catch (e) { console.error(e); toast("Não foi possível salvar: " + (e.message || "tente novamente"), "error"); } }} initialDate={selectedDate} />}
     </div>
   );
 }
@@ -1880,7 +1884,24 @@ function ConfigTab({ studio, updateStudio, onMenu }) {
   const [name, setName] = useState(studio.name);
   const [whatsapp, setWhatsapp] = useState(studio.whatsappNumber);
   const [saving, setSaving] = useState(false);
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [savingPw, setSavingPw] = useState(false);
+  const [pwError, setPwError] = useState("");
   const publicUrl = `${window.location.origin}${window.location.pathname}#/book/${studio.slug}`;
+
+  const savePassword = async () => {
+    setPwError("");
+    if (newPw.length < 6) { setPwError("A senha precisa ter pelo menos 6 caracteres."); return; }
+    if (newPw !== confirmPw) { setPwError("As senhas não coincidem."); return; }
+    setSavingPw(true);
+    const { error: err } = await supabaseClient.auth.updateUser({ password: newPw });
+    setSavingPw(false);
+    if (err) { setPwError("Não foi possível trocar a senha. Tente novamente."); return; }
+    setNewPw(""); setConfirmPw("");
+    toast("Senha atualizada com sucesso");
+  };
 
   const save = async () => {
     setSaving(true);
@@ -1938,6 +1959,26 @@ function ConfigTab({ studio, updateStudio, onMenu }) {
             <span style={{ fontSize: 14, color: "var(--text-1)" }}>Próxima cobrança</span>
             <span style={{ fontWeight: 600 }}>{fmtDate(studio.nextBilling)}</span>
           </div>
+        </div>
+
+        <div className="card">
+          <p style={{ fontWeight: 600, marginBottom: 4 }}>Trocar senha</p>
+          <p style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 16 }}>Escolha uma senha só sua para entrar na agenda</p>
+          {pwError && <div className="badge badge-danger" style={{ marginBottom: 14, display: "flex" }}>{pwError}</div>}
+          <Field label="Nova senha">
+            <div style={{ position: "relative" }}>
+              <input type={showPw ? "text" : "password"} placeholder="Mínimo 6 caracteres" value={newPw} onChange={e => setNewPw(e.target.value)} style={{ paddingRight: 42 }} />
+              <button onClick={() => setShowPw(!showPw)} style={{ position: "absolute", right: 10, top: 9, background: "none", border: "none", color: "var(--text-2)" }} tabIndex={-1} aria-label={showPw ? "Ocultar senha" : "Mostrar senha"}>
+                <Icon name={showPw ? "eyeOff" : "eye"} size={17} />
+              </button>
+            </div>
+          </Field>
+          <Field label="Confirmar nova senha">
+            <input type={showPw ? "text" : "password"} placeholder="Repita a nova senha" value={confirmPw} onChange={e => setConfirmPw(e.target.value)} />
+          </Field>
+          <button className="btn btn-primary" onClick={savePassword} disabled={newPw.length < 6 || newPw !== confirmPw || savingPw} style={{ opacity: (newPw.length >= 6 && newPw === confirmPw && !savingPw) ? 1 : 0.5 }}>
+            {savingPw ? "Salvando..." : "Salvar nova senha"}
+          </button>
         </div>
 
         <button className="btn btn-primary" onClick={save} disabled={saving} style={{ opacity: saving ? 0.7 : 1 }}>{saving ? "Salvando..." : "Salvar alterações"}</button>
