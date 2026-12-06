@@ -508,7 +508,21 @@ const DB = {
   },
 
   // --- APPOINTMENTS ---
+  async listAppointmentsStrict(studioId) {
+    // Busca em blocos de 1000 (o banco devolve no máximo 1000 por vez) e NUNCA esconde erro
+    let all = [];
+    for (let from = 0; from < 20000; from += 1000) {
+      const { data, error } = await supabaseClient.from("appointments").select("*").eq("studio_id", studioId).order("date").order("time").order("id").range(from, from + 999);
+      if (error) throw error;
+      all = all.concat(data || []);
+      if (!data || data.length < 1000) break;
+    }
+    return all.map(r => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, date: r.date, time: r.time, status: r.status, groupId: r.group_id, endTime: r.end_time, reason: r.reason, price: r.price }));
+  },
   async listAppointments(studioId) {
+    try { return await DB.listAppointmentsStrict(studioId); } catch (e) { console.error(e); return []; }
+  },
+  async listAppointmentsOld(studioId) {
     const { data, error } = await supabaseClient.from("appointments").select("*").eq("studio_id", studioId).order("date").order("time");
     if (error || !data) return [];
     return data.map(r => ({ id: r.id, clientId: r.client_id, serviceId: r.service_id, date: r.date, time: r.time, status: r.status, groupId: r.group_id, endTime: r.end_time, reason: r.reason, price: r.price }));
@@ -1460,7 +1474,8 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
   const saveAppt = async (data) => {
       const { serviceIds, ...rest } = data;
       const ids = serviceIds && serviceIds.length > 0 ? serviceIds : [data.serviceId];
-      const fresh = await DB.listAppointments(studio.id);
+      let fresh = studio.appointments;
+      try { fresh = await DB.listAppointmentsStrict(studio.id); } catch (e) { console.error(e); }
       const conflito = fresh.some(a =>
         a.date === rest.date &&
         a.status !== "cancelado" &&
@@ -1484,7 +1499,7 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
           appts = appts.map(a => a.id === editing.id ? { ...a, groupId } : a);
         }
         for (let i = 1; i < ids.length; i++) {
-          const created = await DB.createAppointment(studio.id, { ...rest, serviceId: ids[1], groupId, price: rest.price });
+          const created = await DB.createAppointment(studio.id, { ...rest, serviceId: ids[i], groupId, price: rest.price });
           appts = [...appts, created];
         }
         updateStudio({ ...studio, appointments: appts });
@@ -1499,7 +1514,7 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
         updateStudio({ ...studio, appointments: appts });
         toast("Agendamento criado");
       }
-      updateStudio({ ...studio, appointments: await DB.listAppointments(studio.id) });
+      try { updateStudio({ ...studio, appointments: await DB.listAppointmentsStrict(studio.id) }); } catch (e) { console.error(e); }
       setModalOpen(false);
       setEditing(null);
     };
@@ -1999,10 +2014,18 @@ function StudioApp({ studio, setStudio, onLogout }) {
     let active = true;
     (async () => {
       setLoadingData(true);
-      const [clients, services, appointments, payments] = await Promise.all([
+      let appointments = [];
+      for (let t = 0; t < 4; t++) {
+        try { appointments = await DB.listAppointmentsStrict(studio.id); break; }
+        catch (e) {
+          console.error(e);
+          if (t === 3) alert("Não foi possível carregar a agenda. Verifique a internet e recarregue a página antes de marcar qualquer cliente.");
+          else await new Promise(r => setTimeout(r, 800));
+        }
+      }
+      const [clients, services, payments] = await Promise.all([
         DB.listClients(studio.id),
         DB.listServices(studio.id),
-        DB.listAppointments(studio.id),
         DB.listPayments(studio.id),
       ]);
       if (!active) return;
@@ -2013,6 +2036,23 @@ function StudioApp({ studio, setStudio, onLogout }) {
   }, [studio.id]);
 
   const updateStudio = (next) => { setFullStudio(next); setStudio(next); };
+
+  // Mantém a agenda atualizada sozinha (celular + computador ao mesmo tempo)
+  useEffect(() => {
+    if (loadingData) return;
+    let stop = false;
+    const refresh = async () => {
+      try {
+        const appts = await DB.listAppointmentsStrict(studio.id);
+        if (!stop) setFullStudio(prev => ({ ...prev, appointments: appts }));
+      } catch (e) { console.error(e); }
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", refresh);
+    const timer = setInterval(refresh, 45000);
+    return () => { stop = true; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("focus", refresh); };
+  }, [loadingData, studio.id]);
 
   if (loadingData) return <LoadingScreen />;
 
