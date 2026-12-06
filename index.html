@@ -1520,6 +1520,9 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
     };
 
  const removeAppt = async (id) => {
+      const alvo = studio.appointments.find(x => x.id === id);
+      const nomeCli = alvo && studio.clients.find(c => c.id === alvo.clientId);
+      if (!window.confirm("Tem certeza que quer APAGAR este agendamento" + (nomeCli ? " de " + nomeCli.name : "") + (alvo ? " (" + alvo.date.split("-").reverse().join("/") + " às " + alvo.time + ")" : "") + "?")) return;
       await DB.deleteAppointment(id);
       updateStudio({ ...studio, appointments: studio.appointments.filter(a => a.id !== id) });
       toast("Agendamento removido", "info");
@@ -1598,7 +1601,7 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
                 <p style={{ fontWeight: 600, color: "var(--danger)" }}>Horário bloqueado</p>
                 {a.reason && <p style={{ fontSize: 13, color: "var(--text-2)" }}>{a.reason}</p>}
               </div>
-              <button className="btn btn-ghost btn-sm" style={{ color: "var(--danger)" }} onClick={async () => { await DB.deleteAppointment(a.id); updateStudio({ ...studio, appointments: studio.appointments.filter(x => x.id !== a.id) }); toast("Bloqueio removido"); }}>Remover</button>
+              <button className="btn btn-ghost btn-sm" style={{ color: "var(--danger)" }} onClick={async () => { if (!window.confirm("Remover este bloqueio?")) return; await DB.deleteAppointment(a.id); updateStudio({ ...studio, appointments: studio.appointments.filter(x => x.id !== a.id) }); toast("Bloqueio removido"); }}>Remover</button>
             </div>
          );
       return (
