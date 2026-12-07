@@ -378,6 +378,7 @@ const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_
    PLANOS E TEMPLATES — conteúdo fixo do produto
    ============================================================ */
 const PLAN_PRICES = { mensal: 19.9, anual: 197 };
+const RENEW_LINKS = { mensal: "https://pay.kiwify.com.br/g4e96d9", anual: "https://pay.kiwify.com.br/Gpdsk9L" };
 
 const PAYMENT_METHODS = [
   { id: "pix", label: "Pix", icon: "pix", desc: "Aprovação na hora" },
@@ -410,6 +411,7 @@ function mapStudioRow(row, owner) {
     planStatus: row.plan_status,
     createdAt: (row.created_at || "").slice(0, 10),
     nextBilling: row.next_billing,
+    kiwifySubscriptionId: row.kiwify_subscription_id || "",
     whatsappNumber: row.whatsapp_number || "",
     color: row.color || "lilac",
     clients: [], services: [], appointments: [], payments: [],
@@ -2061,17 +2063,35 @@ function StudioApp({ studio, setStudio, onLogout }) {
 
  const bs = billingStatus(fullStudio);
     if (bs === "cancelado" || bs === "bloqueado") {
+      const ownerEmail = (fullStudio.owner && fullStudio.owner.email) || "";
+      const payUrl = (plan) => RENEW_LINKS[plan] + (ownerEmail ? "?email=" + encodeURIComponent(ownerEmail) : "");
+      const planCard = (plan, title, price, sub, highlight) => (
+        <div className="card" style={{ flex: "1 1 220px", textAlign: "center", padding: 22, border: highlight ? "1px solid var(--lilac)" : undefined }}>
+          <p style={{ fontWeight: 600, marginBottom: 6 }}>{title}</p>
+          <p className="serif" style={{ fontSize: 34, fontWeight: 500, marginBottom: 4 }}>{price}</p>
+          <p style={{ fontSize: 12.5, color: "var(--text-2)", marginBottom: 16 }}>{sub}</p>
+          <a className="btn btn-primary" style={{ width: "100%", display: "block", textAlign: "center", textDecoration: "none" }} href={payUrl(plan)}>Renovar plano {plan === "anual" ? "anual" : "mensal"}</a>
+        </div>
+      );
       return (
         <div style={{ display: "flex", minHeight: "100vh", alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <div className="card" style={{ maxWidth: 420, textAlign: "center", padding: 32 }}>
-            <p style={{ fontWeight: 600, fontSize: 20, marginBottom: 12 }}>
-              {bs === "cancelado" ? "Assinatura cancelada" : "Assinatura bloqueada"}
+          <div style={{ maxWidth: 560, width: "100%", textAlign: "center" }}>
+            <p style={{ fontWeight: 600, fontSize: 22, marginBottom: 10 }}>
+              {bs === "cancelado" ? "Assinatura cancelada" : "Assinatura vencida"}
             </p>
-            <p style={{ color: "var(--text-2)", marginBottom: 24 }}>
+            <p style={{ color: "var(--text-2)", marginBottom: 22, lineHeight: 1.6 }}>
               {bs === "cancelado"
-                ? "Sua assinatura do Buchiron Agenda foi cancelada. Para continuar usando o sistema, faça uma nova assinatura."
-                : "Identificamos um problema com o pagamento da sua assinatura. Regularize para voltar a acessar o sistema."}
+                ? "Sua assinatura do Buchiron Agenda foi cancelada. Escolha um plano para voltar a usar o sistema."
+                : "O período de acesso terminou. Escolha um plano para renovar. Assim que o pagamento for confirmado, seu acesso é liberado automaticamente."}
             </p>
+            <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 18 }}>
+              {planCard("mensal", "Plano Mensal", fmtBRL(PLAN_PRICES.mensal), "Cobrado todo mês · cancele quando quiser", false)}
+              {planCard("anual", "Plano Anual", fmtBRL(PLAN_PRICES.anual), "Economize 2 meses", true)}
+            </div>
+            <p style={{ fontSize: 12.5, color: "var(--text-2)", marginBottom: 16, lineHeight: 1.6 }}>
+              No pagamento, use o mesmo e-mail do seu login{ownerEmail ? " (" + ownerEmail + ")" : ""}, para o acesso ser liberado na sua conta.
+            </p>
+            <button className="btn btn-ghost" style={{ width: "100%", marginBottom: 10 }} onClick={() => window.location.reload()}>Já paguei, atualizar acesso</button>
             <button className="btn btn-ghost" style={{ width: "100%" }} onClick={onLogout}>Sair</button>
           </div>
         </div>
@@ -2150,7 +2170,9 @@ function billingStatus(s) {
   if (s.planStatus === "cancelado") return "cancelado";
   if (!s.nextBilling) return "ativo";
   const diff = Math.floor((new Date(s.nextBilling) - new Date(todayISO())) / 86400000);
-  if (diff < -7) return "bloqueado";
+  // Acesso liberado manualmente (sem assinatura na Kiwify) bloqueia no dia seguinte ao vencimento;
+  // quem tem assinatura paga ganha 7 dias de tolerância.
+  if (diff < (s.kiwifySubscriptionId ? -7 : 0)) return "bloqueado";
   if (diff < 0) return "pendente";
   if (diff <= 5) return "vencendo";
   return "ativo";
