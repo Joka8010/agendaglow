@@ -1130,7 +1130,7 @@ function SignupScreen({ initialPlan, onBack, onComplete }) {
   );
 }
 
-function LoginScreen({ onBack, onLogin, onForgot, role }) {
+function LoginScreen({ onBack, onLogin, onForgot, onActivate, role }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
@@ -1168,6 +1168,12 @@ function LoginScreen({ onBack, onLogin, onForgot, role }) {
         <button className="btn btn-primary btn-block" onClick={submit} disabled={loading} style={{ marginTop: 8, opacity: loading ? 0.7 : 1 }}>
           {loading ? "Entrando..." : "Entrar"}
         </button>
+        {role !== "admin" && onActivate && (
+          <p style={{ fontSize: 13.5, color: "var(--text-2)", textAlign: "center", marginTop: 18, lineHeight: 1.6 }}>
+            Acabou de assinar e ainda não tem senha?{" "}
+            <a href="#/ativar" onClick={e => { e.preventDefault(); onActivate(); }} style={{ color: "var(--lilac)", fontWeight: 600 }}>Crie sua senha de acesso</a>
+          </p>
+        )}
       </div>
     </AuthShell>
   );
@@ -2968,7 +2974,7 @@ function Root() {
   } else if (view === "signup") {
     content = <SignupScreen initialPlan={signupPlan} onBack={goLanding} onComplete={handleSignupComplete} />;
   } else if (view === "login") {
-    content = <LoginScreen onBack={goLanding} onLogin={handleStudioLogin} role="studio" />;
+    content = <LoginScreen onBack={goLanding} onLogin={handleStudioLogin} onActivate={() => setView("activate")} role="studio" />;
   } else if (view === "adminLogin") {
     content = <LoginScreen onBack={goLanding} onLogin={handleAdminLogin} role="admin" />;
   } else if (view === "studio" && currentStudio) {
