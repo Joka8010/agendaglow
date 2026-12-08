@@ -366,12 +366,21 @@ function buildWhatsappLink(phone, message) {
   const withCountry = digits.startsWith("55") ? digits : `55${digits}`;
   return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
 }
+// WhatsApp de suporte/dúvidas da Buchiron (página de vendas)
+const SUPPORT_WHATSAPP_LINK = buildWhatsappLink("5565981728010", "Oi! Vi a Buchiron Agenda e tenho uma dúvida.");
+function SupportWhatsappLink({ style }) {
+  return (
+    <a href={SUPPORT_WHATSAPP_LINK} target="_blank" rel="noopener noreferrer" className="btn btn-ghost" style={{ padding: "12px 24px", fontSize: 14.5, ...style }}>
+      Tirar dúvidas no WhatsApp
+    </a>
+  );
+}
 // Mensagens padrão de WhatsApp. A dona do studio pode editar em Configurações.
 // Variáveis aceitas: {nome} {servico} {data} {hora} {studio}
 const DEFAULT_MSG_CONFIRMACAO = "Oi, {nome}! Confirmando seu horário de {servico} no dia {data} às {hora}. Te esperamos! ✨";
-const DEFAULT_MSG_LEMBRETE = "Oi, {nome}! Passando para lembrar do seu horário de {servico} no dia {data} às {hora}. Pode confirmar sua presença? 💜";
+const DEFAULT_MSG_LEMBRETE = "Oi, {nome}! Passando para lembrar do seu horário de {servico} no dia {data} às {hora}. Pode confirmar sua presença?";
 function fillMessage(template, vars) {
-  return (template || "").replace(/\{(nome|servico|data|hora|studio)\}/gi, (_, k) => (vars[k.toLowerCase()] != null ? vars[k.toLowerCase()] : ""));
+  return (template || "").replace(/\{(nome|servico|data|hora|studio)\}/gi, (_, k) => (vars[k.toLowerCase()] != null ? String(vars[k.toLowerCase()]).trim() : "")).replace(/ {2,}/g, " ");
 }
 const initials = (name) => name.split(" ").filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase();
 
@@ -772,7 +781,7 @@ function Hero({ onSignup }) {
           </a>
         </div>
         <p className="reveal" style={{ fontSize: 13, color: "var(--text-2)", marginTop: 18, animationDelay: "0.2s" }}>
-          Sem contrato de fidelidade · Cancele quando quiser · A partir de R$ 19,90/mês
+          30 dias de garantia · Sem fidelidade no mensal · A partir de R$ 19,90/mês
         </p>
       </div>
     </div>
@@ -873,6 +882,9 @@ function PlanCard({ plan, featured, onSelect }) {
       <button className={`btn btn-block ${featured ? "btn-primary" : "btn-ghost"}`} onClick={() => onSelect(plan)} style={{ marginBottom: 24 }}>
         Assinar plano {isMonthly ? "mensal" : "anual"}
       </button>
+      <p style={{ fontSize: 12.5, color: "var(--text-2)", textAlign: "center", marginTop: -14, marginBottom: 22 }}>
+        Garantia de 30 dias: não gostou, devolvemos seu dinheiro
+      </p>
       <div style={{ display: "flex", flexDirection: "column", gap: 11 }}>
         {["Agendamentos ilimitados", "WhatsApp do cliente sempre visível", "Histórico completo de pagamentos", "Link de agendamento personalizado", "Cadastro ilimitado de clientes", "Suporte por WhatsApp"].map((f, i) => (
           <div key={i} style={{ display: "flex", gap: 9, fontSize: 13.5, color: "var(--text-1)" }}>
@@ -927,6 +939,7 @@ function FAQItem({ q, a }) {
 function FAQSection() {
   const faqs = [
     { q: "O sistema avisa o cliente automaticamente pelo WhatsApp?", a: "Ele não envia sozinho, mas deixa tudo pronto: com um toque, abre o WhatsApp da cliente com a mensagem de confirmação ou de lembrete já escrita (e você pode personalizar o texto). Você só aperta enviar." },
+    { q: "E se eu não gostar?", a: "Você tem 30 dias de garantia. Se não gostar, é só pedir o reembolso dentro desse prazo e devolvemos o valor pago, sem burocracia." },
     { q: "Posso cancelar quando quiser?", a: "Sim. O plano mensal não tem fidelidade. No plano anual, o valor já vem com desconto, então o cancelamento segue as condições contratadas." },
     { q: "Como acesso a agenda depois de pagar?", a: "Assim que o pagamento é confirmado, você cria sua senha na tela de acesso, usando o mesmo e-mail da compra, e já entra na sua agenda. Pagamentos por Pix e cartão são confirmados na hora; o boleto leva de 1 a 3 dias úteis." },
     { q: "Meus clientes acessam algum app?", a: "Não. Eles agendam direto pelo link do seu studio, no navegador do celular, sem precisar baixar nada." },
@@ -951,6 +964,8 @@ function FinalCTA({ onSignup }) {
         <button className="btn btn-primary" style={{ padding: "14px 30px", fontSize: 15.5 }} onClick={onSignup}>
           Assinar e começar agora <Icon name="arrowRight" size={16} />
         </button>
+        <p style={{ fontSize: 13, color: "var(--text-2)", marginTop: 14 }}>Garantia de 30 dias · reembolso sem burocracia</p>
+        <div style={{ marginTop: 14 }}><SupportWhatsappLink /></div>
       </div>
     </div>
   );
@@ -981,6 +996,11 @@ function LandingPage({ onLogin, onSignup, onAdminLogin }) {
       <FAQSection />
       <FinalCTA onSignup={onSignup} />
       <Footer onAdminLogin={onAdminLogin} />
+      <a href={SUPPORT_WHATSAPP_LINK} target="_blank" rel="noopener noreferrer" aria-label="Falar no WhatsApp"
+        style={{ position: "fixed", right: 18, bottom: 18, zIndex: 50, display: "flex", alignItems: "center", gap: 8, background: "#25D366", color: "#fff", padding: "12px 18px", borderRadius: 999, fontWeight: 600, fontSize: 14, textDecoration: "none", boxShadow: "0 6px 20px rgba(0,0,0,.35)" }}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.2 14.2c-.2.6-1.300 1.200-1.800 1.200-.5.100-1 .200-3.300-.700-2.800-1.100-4.600-3.900-4.700-4.100-.1-.2-1.100-1.500-1.100-2.800s.7-2 1-2.300c.2-.3.500-.3.700-.3h.5c.2 0 .4 0 .6.500l.8 2c.1.200.1.300 0 .5l-.3.400-.4.400c-.1.100-.3.300-.1.600.2.300.8 1.300 1.700 2.100 1.200 1 2.100 1.300 2.400 1.500.3.100.5.100.6-.1l.9-1.100c.2-.3.400-.2.600-.1l1.900.9c.3.100.5.200.5.300.1.100.1.600-.1 1.200z"/></svg>
+        Dúvidas? WhatsApp
+      </a>
     </div>
   );
 }
@@ -1497,7 +1517,7 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
   const [lembrados, setLembrados] = useState({});
   const serviceNamesFor = (a) => {
     const rows = a.groupId ? studio.appointments.filter(x => x.groupId === a.groupId && x.date === a.date) : [a];
-    return rows.map(x => getService(x.serviceId)?.name).filter(Boolean).join(" + ");
+    return rows.map(x => (getService(x.serviceId)?.name || "").trim()).filter(Boolean).join(" + ");
   };
   const reminderFor = (a) => {
     const client = getClient(a.clientId);
