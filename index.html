@@ -727,7 +727,7 @@ function NavBar({ onLogin, onSignup }) {
           <a href="#recursos" style={{ fontSize: 14.5, color: "var(--text-1)" }}>Recursos</a>
           <a href="#faq" style={{ fontSize: 14.5, color: "var(--text-1)" }}>Dúvidas</a>
           <button className="btn btn-ghost btn-sm" onClick={onLogin}>Entrar</button>
-          <button className="btn btn-primary btn-sm" onClick={onSignup}>Criar minha agenda</button>
+          <button className="btn btn-primary btn-sm" onClick={onSignup}>Assinar agora</button>
         </div>
       </div>
     </div>
@@ -750,7 +750,7 @@ function Hero({ onSignup }) {
         </p>
         <div className="reveal" style={{ display: "flex", gap: 14, justifyContent: "center", flexWrap: "wrap", animationDelay: "0.15s" }}>
           <button className="btn btn-primary" style={{ padding: "14px 28px", fontSize: 15.5 }} onClick={onSignup}>
-            Criar minha agenda agora <Icon name="arrowRight" size={16} />
+            Assinar agora <Icon name="arrowRight" size={16} />
           </button>
           <a href="#planos" className="btn btn-ghost" style={{ padding: "14px 28px", fontSize: 15.5 }}>
             Ver planos e preços
@@ -913,6 +913,7 @@ function FAQSection() {
   const faqs = [
     { q: "O sistema avisa o cliente automaticamente pelo WhatsApp?", a: "Não. O Buchiron Agenda guarda o WhatsApp de cada cliente já organizado na sua agenda, mas o envio da mensagem de confirmação ou lembrete é feito por você, manualmente, quando quiser." },
     { q: "Posso cancelar quando quiser?", a: "Sim. O plano mensal não tem fidelidade. No plano anual, o valor já vem com desconto, então o cancelamento segue as condições contratadas." },
+    { q: "Como acesso a agenda depois de pagar?", a: "Assim que o pagamento é confirmado, você cria sua senha na tela de acesso, usando o mesmo e-mail da compra, e já entra na sua agenda. Pagamentos por Pix e cartão são confirmados na hora; o boleto leva de 1 a 3 dias úteis." },
     { q: "Meus clientes acessam algum app?", a: "Não. Eles agendam direto pelo link do seu studio, no navegador do celular, sem precisar baixar nada." },
     { q: "Posso usar o nome do meu studio?", a: "Sim. Ao criar sua conta, você escolhe o nome que aparece para os seus clientes — pode ser o nome do seu studio ou o seu próprio nome." },
     { q: "Quais formas de pagamento posso oferecer?", a: "Você escolhe entre Pix, cartão de crédito e boleto para receber dos seus próprios clientes, e também para pagar sua assinatura do Buchiron Agenda." },
@@ -931,9 +932,9 @@ function FinalCTA({ onSignup }) {
       <div className="glow-ring" style={{ width: 500, height: 260, top: 0, left: "50%", transform: "translateX(-50%)", background: "var(--lilac-deep)" }} />
       <div className="container" style={{ position: "relative", zIndex: 1 }}>
         <h2 className="serif" style={{ fontSize: "clamp(26px,4vw,42px)", fontWeight: 500, marginBottom: 16 }}>Comece a vender mais horários hoje</h2>
-        <p style={{ color: "var(--text-1)", marginBottom: 30 }}>Crie sua agenda em menos de 2 minutos. Sem cartão de crédito pra testar.</p>
+        <p style={{ color: "var(--text-1)", marginBottom: 30 }}>Assine em poucos minutos e comece a receber agendamentos hoje. Sem fidelidade no plano mensal, cancele quando quiser.</p>
         <button className="btn btn-primary" style={{ padding: "14px 30px", fontSize: 15.5 }} onClick={onSignup}>
-          Criar minha agenda gratuitamente <Icon name="arrowRight" size={16} />
+          Assinar e começar agora <Icon name="arrowRight" size={16} />
         </button>
       </div>
     </div>
