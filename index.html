@@ -350,11 +350,12 @@ const fmtDateLong = (iso) => {
   const d = new Date(iso + "T00:00:00");
   return d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short" });
 };
-const todayISO = () => new Date().toISOString().slice(0, 10);
+const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const todayISO = () => localISO(new Date());
 const addDays = (iso, n) => {
   const d = new Date(iso + "T00:00:00");
   d.setDate(d.getDate() + n);
-  return d.toISOString().slice(0, 10);
+  return localISO(d);
 };
 const uid = (p = "id") => `${p}_${Math.random().toString(36).slice(2, 9)}`;
 const slugify = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
@@ -364,6 +365,13 @@ function buildWhatsappLink(phone, message) {
   const digits = (phone || "").replace(/\D/g, "");
   const withCountry = digits.startsWith("55") ? digits : `55${digits}`;
   return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
+}
+// Mensagens padrão de WhatsApp. A dona do studio pode editar em Configurações.
+// Variáveis aceitas: {nome} {servico} {data} {hora} {studio}
+const DEFAULT_MSG_CONFIRMACAO = "Oi, {nome}! Confirmando seu horário de {servico} no dia {data} às {hora}. Te esperamos! ✨";
+const DEFAULT_MSG_LEMBRETE = "Oi, {nome}! Passando para lembrar do seu horário de {servico} no dia {data} às {hora}. Pode confirmar sua presença? 💜";
+function fillMessage(template, vars) {
+  return (template || "").replace(/\{(nome|servico|data|hora|studio)\}/gi, (_, k) => (vars[k.toLowerCase()] != null ? vars[k.toLowerCase()] : ""));
 }
 const initials = (name) => name.split(" ").filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase();
 
@@ -413,6 +421,8 @@ function mapStudioRow(row, owner) {
     nextBilling: row.next_billing,
     kiwifySubscriptionId: row.kiwify_subscription_id || "",
     whatsappNumber: row.whatsapp_number || "",
+    msgConfirmacao: row.msg_confirmacao || "",
+    msgLembrete: row.msg_lembrete || "",
     color: row.color || "lilac",
     clients: [], services: [], appointments: [], payments: [],
   };
@@ -458,6 +468,11 @@ const DB = {
     if (patch.nextBilling !== undefined) payload.next_billing = patch.nextBilling;
     const { error } = await supabaseClient.from("studios").update(payload).eq("id", studioId);
     if (error) throw error;
+  },
+  async saveMessageTemplates(studioId, { msgConfirmacao, msgLembrete }) {
+    const { data, error } = await supabaseClient.from("studios").update({ msg_confirmacao: msgConfirmacao, msg_lembrete: msgLembrete }).eq("id", studioId).select();
+    if (error) throw error;
+    if (!data || data.length === 0) throw new Error("O banco não gravou a alteração");
   },
   async listAllStudios() {
     const { data, error } = await supabaseClient.from("studios").select("*").order("created_at", { ascending: false });
@@ -911,7 +926,7 @@ function FAQItem({ q, a }) {
 
 function FAQSection() {
   const faqs = [
-    { q: "O sistema avisa o cliente automaticamente pelo WhatsApp?", a: "Não. O Buchiron Agenda guarda o WhatsApp de cada cliente já organizado na sua agenda, mas o envio da mensagem de confirmação ou lembrete é feito por você, manualmente, quando quiser." },
+    { q: "O sistema avisa o cliente automaticamente pelo WhatsApp?", a: "Ele não envia sozinho, mas deixa tudo pronto: com um toque, abre o WhatsApp da cliente com a mensagem de confirmação ou de lembrete já escrita (e você pode personalizar o texto). Você só aperta enviar." },
     { q: "Posso cancelar quando quiser?", a: "Sim. O plano mensal não tem fidelidade. No plano anual, o valor já vem com desconto, então o cancelamento segue as condições contratadas." },
     { q: "Como acesso a agenda depois de pagar?", a: "Assim que o pagamento é confirmado, você cria sua senha na tela de acesso, usando o mesmo e-mail da compra, e já entra na sua agenda. Pagamentos por Pix e cartão são confirmados na hora; o boleto leva de 1 a 3 dias úteis." },
     { q: "Meus clientes acessam algum app?", a: "Não. Eles agendam direto pelo link do seu studio, no navegador do celular, sem precisar baixar nada." },
@@ -1409,7 +1424,7 @@ function AppointmentModal({ studio, onClose, onSave, editing, initialDate }) {
   const canSave = clientId && serviceIds.length > 0 && date && time;
   const client = studio.clients.find(c => c.id === clientId);
   const selectedServices = studio.services.filter(s => serviceIds.includes(s.id)); const totalPrice = selectedServices.reduce((sum, s) => sum + (s.price || 0), 0); const totalDuration = selectedServices.reduce((sum, s) => sum + (s.duration || 30), 0);
-  const waMessage = client && selectedServices.length > 0 ? `Oi, ${client.name.split(" ")[0]}! Confirmando seu horário de ${selectedServices.map(s => s.name).join(" + ")} no dia ${fmtDate(date)} às ${time}. Te esperamos! ✨` : "";
+  const waMessage = client && selectedServices.length > 0 ? fillMessage(studio.msgConfirmacao || DEFAULT_MSG_CONFIRMACAO, { nome: client.name.split(" ")[0], servico: selectedServices.map(s => s.name).join(" + "), data: fmtDate(date), hora: time, studio: studio.name }) : "";
 
   return (
     <Modal onClose={onClose}>
@@ -1479,6 +1494,23 @@ function AgendaTab({ studio, updateStudio, onMenu }) {
 const pendingAppts = studio.appointments.filter(a => a.status === "pendente").sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const getClient = (id) => studio.clients.find(c => c.id === id);
   const getService = (id) => studio.services.find(s => s.id === id);
+  const [lembrados, setLembrados] = useState({});
+  const serviceNamesFor = (a) => {
+    const rows = a.groupId ? studio.appointments.filter(x => x.groupId === a.groupId && x.date === a.date) : [a];
+    return rows.map(x => getService(x.serviceId)?.name).filter(Boolean).join(" + ");
+  };
+  const reminderFor = (a) => {
+    const client = getClient(a.clientId);
+    if (!client?.phone) return null;
+    const msg = fillMessage(studio.msgLembrete || DEFAULT_MSG_LEMBRETE, { nome: (client.name || "").split(" ")[0], servico: serviceNamesFor(a), data: fmtDate(a.date), hora: a.time, studio: studio.name });
+    return buildWhatsappLink(client.phone, msg);
+  };
+  const tomorrowISO = addDays(todayISO(), 1);
+  const _seen = new Set();
+  const tomorrowAppts = studio.appointments
+    .filter(a => a.date === tomorrowISO && a.clientId && (a.status === "confirmado" || a.status === "pendente"))
+    .sort((a, b) => a.time.localeCompare(b.time))
+    .filter(a => { const k = a.groupId || a.id; if (_seen.has(k)) return false; _seen.add(k); return true; });
 
   const saveAppt = async (data) => {
       const { serviceIds, ...rest } = data;
@@ -1576,14 +1608,46 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
                       <p style={{ fontWeight: 600, fontSize: 14 }}>{client?.name || "Cliente"}</p>
                       <p style={{ fontSize: 12.5, color: "var(--text-2)" }}>{service?.name} · {fmtDate(a.date)} às {a.time}</p>
                     </div>
-                    <button className="btn btn-primary btn-sm" onClick={() => { approveAppt(a.id); if (client?.phone) window.open(buildWhatsappLink(client.phone, `Oi, ${(client?.name || "").split(" ")[0]}! Seu horário de ${service?.name} foi confirmado para o dia ${fmtDate(a.date)} às ${a.time}. Te esperamos!`), "_blank"); }}>Aceitar</button>
+                    <button className="btn btn-primary btn-sm" onClick={() => { approveAppt(a.id); if (client?.phone) window.open(buildWhatsappLink(client.phone, fillMessage(studio.msgConfirmacao || DEFAULT_MSG_CONFIRMACAO, { nome: (client?.name || "").split(" ")[0], servico: service?.name || "", data: fmtDate(a.date), hora: a.time, studio: studio.name })), "_blank"); }}>Aceitar</button>
                     <button className="btn btn-ghost btn-sm" style={{ color: "var(--danger)" }} onClick={() => rejectAppt(a.id)}>Recusar</button>
                   </div>
                 );
               })}
             </div>
           </div>
-        )}  <MonthCalendar appointments={studio.appointments} selectedDate={selectedDate} onSelect={setSelectedDate} />
+        )}
+      {tomorrowAppts.length > 0 && (
+        <div className="card" style={{ marginBottom: 20, border: "1px solid rgba(37,211,102,0.3)", background: "rgba(37,211,102,0.05)" }}>
+          <p style={{ fontWeight: 600, fontSize: 14.5, marginBottom: 6, display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ color: "var(--success)", display: "flex" }}><Icon name="whatsapp" size={16} /></span>
+            Lembretes de amanhã ({tomorrowAppts.length})
+          </p>
+          <p style={{ fontSize: 12.5, color: "var(--text-2)", marginBottom: 14 }}>Um toque abre o WhatsApp da cliente com a mensagem pronta. Você só aperta enviar.</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {tomorrowAppts.map(a => {
+              const client = getClient(a.clientId);
+              const link = reminderFor(a);
+              const key = a.groupId || a.id;
+              return (
+                <div key={key} style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: 10, background: "var(--bg-1)", borderRadius: 8 }}>
+                  <div style={{ flex: 1, minWidth: 160 }}>
+                    <p style={{ fontWeight: 600, fontSize: 14 }}>{client?.name || "Cliente"}</p>
+                    <p style={{ fontSize: 12.5, color: "var(--text-2)" }}>{a.time} · {serviceNamesFor(a)}</p>
+                  </div>
+                  {link ? (
+                    <a className="btn btn-primary btn-sm" href={link} target="_blank" rel="noopener noreferrer" onClick={() => setLembrados(p => ({ ...p, [key]: true }))}>
+                      {lembrados[key] ? "Aberto ✓ (abrir de novo)" : "Lembrar no WhatsApp"}
+                    </a>
+                  ) : (
+                    <span style={{ fontSize: 12.5, color: "var(--text-2)" }}>Sem WhatsApp cadastrado</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <MonthCalendar appointments={studio.appointments} selectedDate={selectedDate} onSelect={setSelectedDate} />
 
       <div style={{marginBottom:14}}>
         <p style={{fontSize:13.5,color:"var(--text-2)"}}>
@@ -1625,6 +1689,9 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
                 </div>
                 <StatusBadge status={a.status} />
                 <div style={{ display: "flex", gap: 6 }}>
+                  {a.status !== "cancelado" && reminderFor(a) && (
+                    <a className="btn btn-ghost btn-sm" style={{ padding: 8, color: "var(--success)" }} href={reminderFor(a)} target="_blank" rel="noopener noreferrer" aria-label="Lembrar pelo WhatsApp" title="Lembrar pelo WhatsApp"><Icon name="whatsapp" size={15} /></a>
+                  )}
                   <button className="btn btn-ghost btn-sm" style={{ padding: 8 }} onClick={() => { setEditing(a); setModalOpen(true); }} aria-label="Editar"><Icon name="edit" size={15} /></button>
                   <button className="btn btn-ghost btn-sm" style={{ padding: 8, color: "var(--danger)" }} onClick={() => removeAppt(a.id)} aria-label="Excluir"><Icon name="trash" size={15} /></button>
                 </div>
@@ -1911,6 +1978,22 @@ function ConfigTab({ studio, updateStudio, onMenu }) {
   const [name, setName] = useState(studio.name);
   const [whatsapp, setWhatsapp] = useState(studio.whatsappNumber);
   const [saving, setSaving] = useState(false);
+  const [msgConf, setMsgConf] = useState(studio.msgConfirmacao || DEFAULT_MSG_CONFIRMACAO);
+  const [msgLemb, setMsgLemb] = useState(studio.msgLembrete || DEFAULT_MSG_LEMBRETE);
+  const [savingMsg, setSavingMsg] = useState(false);
+  const saveMessages = async () => {
+    setSavingMsg(true);
+    try {
+      await DB.saveMessageTemplates(studio.id, { msgConfirmacao: msgConf.trim(), msgLembrete: msgLemb.trim() });
+      updateStudio({ ...studio, msgConfirmacao: msgConf.trim(), msgLembrete: msgLemb.trim() });
+      toast("Mensagens salvas");
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível salvar as mensagens. Tente novamente.", "error");
+    }
+    setSavingMsg(false);
+  };
+  const sampleVars = { nome: "Maria", servico: "Alongamento de gel", data: fmtDate(addDays(todayISO(), 1)), hora: "09:00", studio: studio.name };
   const [newPw, setNewPw] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
   const [showPw, setShowPw] = useState(false);
@@ -1969,6 +2052,30 @@ function ConfigTab({ studio, updateStudio, onMenu }) {
           <p style={{ fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.6 }}>
             Esse número aparece na sua página de agendamento, para o cliente falar com você em caso de dúvida.
           </p>
+        </div>
+
+        <div className="card">
+          <p style={{ fontWeight: 600, marginBottom: 4 }}><Icon name="whatsapp" size={16} style={{ marginRight: 6, color: "var(--success)" }} />Mensagens de WhatsApp</p>
+          <p style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 16, lineHeight: 1.6 }}>
+            Escreva do seu jeito. Onde estiver <b>{"{nome}"}</b>, <b>{"{servico}"}</b>, <b>{"{data}"}</b>, <b>{"{hora}"}</b> ou <b>{"{studio}"}</b>, o sistema troca pelos dados da cliente.
+          </p>
+          <Field label="Mensagem de confirmação (na hora de agendar)">
+            <textarea rows={3} value={msgConf} onChange={e => setMsgConf(e.target.value)} style={{ width: "100%", resize: "vertical" }} />
+          </Field>
+          <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 6 }}>Como vai aparecer: <i>{fillMessage(msgConf, sampleVars)}</i></p>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 20 }}>
+            {["{nome}", "{servico}", "{data}", "{hora}", "{studio}"].map(v => <button key={v} className="btn btn-ghost btn-sm" onClick={() => setMsgConf(m => m + v)}>+ {v}</button>)}
+            <button className="btn btn-ghost btn-sm" onClick={() => setMsgConf(DEFAULT_MSG_CONFIRMACAO)}>Restaurar padrão</button>
+          </div>
+          <Field label="Mensagem de lembrete (um dia antes)">
+            <textarea rows={3} value={msgLemb} onChange={e => setMsgLemb(e.target.value)} style={{ width: "100%", resize: "vertical" }} />
+          </Field>
+          <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 6 }}>Como vai aparecer: <i>{fillMessage(msgLemb, sampleVars)}</i></p>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 20 }}>
+            {["{nome}", "{servico}", "{data}", "{hora}", "{studio}"].map(v => <button key={v} className="btn btn-ghost btn-sm" onClick={() => setMsgLemb(m => m + v)}>+ {v}</button>)}
+            <button className="btn btn-ghost btn-sm" onClick={() => setMsgLemb(DEFAULT_MSG_LEMBRETE)}>Restaurar padrão</button>
+          </div>
+          <button className="btn btn-primary" onClick={saveMessages} disabled={savingMsg || !msgConf.trim() || !msgLemb.trim()} style={{ opacity: savingMsg ? 0.7 : 1 }}>{savingMsg ? "Salvando..." : "Salvar mensagens"}</button>
         </div>
 
         <div className="card">
