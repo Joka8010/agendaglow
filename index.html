@@ -465,6 +465,7 @@ function mapStudioRow(row, owner) {
     whatsappNumber: row.whatsapp_number || "",
     msgConfirmacao: row.msg_confirmacao || "",
     msgLembrete: row.msg_lembrete || "",
+    agendaLiberadaAte: row.agenda_liberada_ate || "",
     color: row.color || "lilac",
     clients: [], services: [], appointments: [], payments: [],
   };
@@ -515,6 +516,13 @@ const DB = {
     const { data, error } = await supabaseClient.from("studios").update({ msg_confirmacao: msgConfirmacao, msg_lembrete: msgLembrete }).eq("id", studioId).select();
     if (error) throw error;
     if (!data || data.length === 0) throw new Error("O banco não gravou a alteração");
+  },
+  async saveAgendaLiberada(studioId, value) {
+    const { error } = await supabaseClient.from("studios").update({ agenda_liberada_ate: value || null }).eq("id", studioId);
+    if (error) throw error;
+    const { data, error: e2 } = await supabaseClient.from("studios").select("agenda_liberada_ate").eq("id", studioId).limit(1);
+    if (e2) throw e2;
+    if (!data || !data[0] || (data[0].agenda_liberada_ate || "") !== (value || "")) throw new Error("O banco não gravou a alteração");
   },
   async listAllStudios() {
     const { data, error } = await supabaseClient.from("studios").select("*").order("created_at", { ascending: false });
@@ -2118,6 +2126,24 @@ function ConfigTab({ studio, updateStudio, onMenu }) {
     }
     setSavingMsg(false);
   };
+  const [savingMonth, setSavingMonth] = useState(false);
+  const nextMonthISO = addMonths(todayISO().slice(0, 8) + "01", 1);
+  const nextYM = nextMonthISO.slice(0, 7);
+  const nextMonthName = MONTH_NAMES[isoToYearMonth(nextMonthISO).month - 1];
+  const nextOpen = (studio.agendaLiberadaAte || "") >= nextYM;
+  const toggleNextMonth = async () => {
+    setSavingMonth(true);
+    try {
+      const value = nextOpen ? "" : nextYM;
+      await DB.saveAgendaLiberada(studio.id, value);
+      updateStudio({ ...studio, agendaLiberadaAte: value });
+      toast(nextOpen ? `${nextMonthName} fechado para novos agendamentos` : `${nextMonthName} liberado! As clientes já podem agendar.`);
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível salvar: " + (e.message || "tente novamente"), "error");
+    }
+    setSavingMonth(false);
+  };
   const sampleVars = { nome: "Maria", servico: "Alongamento de gel", data: fmtDate(addDays(todayISO(), 1)), hora: "09:00", studio: studio.name };
   const [newPw, setNewPw] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
@@ -2177,6 +2203,19 @@ function ConfigTab({ studio, updateStudio, onMenu }) {
           <p style={{ fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.6 }}>
             Esse número aparece na sua página de agendamento, para o cliente falar com você em caso de dúvida.
           </p>
+        </div>
+
+        <div className="card">
+          <p style={{ fontWeight: 600, marginBottom: 4 }}><Icon name="calendar" size={16} style={{ marginRight: 6, color: "var(--lilac)" }} />Agenda do link de agendamento</p>
+          <p style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 14, lineHeight: 1.6 }}>
+            Suas clientes sempre veem o mês atual completo. Quando você quiser, libere também o mês que vem para elas já agendarem.
+          </p>
+          <p style={{ fontSize: 13.5, marginBottom: 14 }}>
+            {nextMonthName}: <b style={{ color: nextOpen ? "var(--success)" : "var(--text-1)" }}>{nextOpen ? "liberado para as clientes" : "ainda fechado"}</b>
+          </p>
+          <button className={nextOpen ? "btn btn-ghost" : "btn btn-primary"} onClick={toggleNextMonth} disabled={savingMonth} style={{ opacity: savingMonth ? 0.7 : 1 }}>
+            {savingMonth ? "Salvando..." : nextOpen ? `Fechar ${nextMonthName}` : `Liberar ${nextMonthName}`}
+          </button>
         </div>
 
         <div className="card">
@@ -2893,6 +2932,7 @@ function PublicBookingPage({ slug, onGoLanding }) {
   const [phone, setPhone] = useState("");
   const [done, setDone] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [monthOffset, setMonthOffset] = useState(0);
 
   useEffect(() => {
     (async () => {
@@ -3018,18 +3058,45 @@ function PublicBookingPage({ slug, onGoLanding }) {
         )}
 
         <p style={{ fontSize: 13, fontWeight: 600, color: "var(--text-2)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 12 }}>2. Escolha o dia</p>
-        <div style={{ display: "flex", gap: 8, overflowX: "auto", marginBottom: 24, paddingBottom: 4 }}>
-          {days.map(d => (
-            <button key={d} onClick={() => { setDate(d); setTime(""); }} style={{
-              flexShrink: 0, minWidth: 64, padding: "9px 4px", borderRadius: 10, textAlign: "center",
-              border: date === d ? "2px solid var(--lilac)" : "1px solid var(--line-strong)",
-              background: date === d ? "rgba(199,125,255,0.08)" : "var(--bg-1)",
-            }}>
-              <p style={{ fontSize: 10.5, color: "var(--text-2)", textTransform: "uppercase" }}>{fmtDateLong(d).split(" ")[0].replace(".", "")}</p>
-              <p style={{ fontSize: 16, fontWeight: 600 }}>{d.slice(8, 10)}</p>
-            </button>
-          ))}
-        </div>
+        {(() => {
+          const todayStr = todayISO();
+          const curYM = todayStr.slice(0, 7);
+          const libYM = studio.agendaLiberadaAte || "";
+          const maxYM = libYM > curYM ? libYM : curYM;
+          const hasNext = maxYM > curYM;
+          const baseMonth = addMonths(todayStr.slice(0, 8) + "01", monthOffset);
+          const { year, month } = isoToYearMonth(baseMonth);
+          const cells = getMonthDays(baseMonth);
+          return (
+            <div className="card" style={{ padding: 14, marginBottom: 24 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+                <button className="btn btn-ghost btn-sm" style={{ padding: 8, opacity: monthOffset > 0 ? 1 : 0.3 }} disabled={monthOffset === 0} onClick={() => { setMonthOffset(0); setTime(""); }} aria-label="Mês anterior"><Icon name="chevronLeft" size={16} /></button>
+                <span style={{ fontWeight: 600, fontSize: 15 }}>{MONTH_NAMES[month - 1]} {year}</span>
+                <button className="btn btn-ghost btn-sm" style={{ padding: 8, opacity: hasNext && monthOffset === 0 ? 1 : 0.3 }} disabled={!(hasNext && monthOffset === 0)} onClick={() => { setMonthOffset(1); setTime(""); }} aria-label="Próximo mês"><Icon name="chevronRight" size={16} /></button>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 4, marginBottom: 4 }}>
+                {["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"].map(w => <div key={w} style={{ textAlign: "center", fontSize: 10.5, color: "var(--text-2)", fontWeight: 600, padding: "3px 0" }}>{w}</div>)}
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 4 }}>
+                {cells.map((iso, i) => {
+                  if (!iso) return <div key={"e" + i} />;
+                  const allowed = iso >= todayStr && iso.slice(0, 7) <= maxYM;
+                  const sel = iso === date;
+                  return (
+                    <button key={iso} disabled={!allowed} onClick={() => { setDate(iso); setTime(""); }} style={{
+                      aspectRatio: "1", borderRadius: 10, fontSize: 14, fontWeight: sel ? 700 : 500,
+                      border: sel ? "2px solid var(--lilac)" : "1px solid var(--line-strong)",
+                      background: sel ? "rgba(199,125,255,0.14)" : allowed ? "var(--bg-1)" : "transparent",
+                      color: allowed ? (sel ? "var(--lilac)" : "var(--text-0)") : "var(--text-2)",
+                      opacity: allowed ? 1 : 0.35, cursor: allowed ? "pointer" : "default",
+                    }}>{iso.slice(8, 10)}</button>
+                  );
+                })}
+              </div>
+              {!hasNext && <p style={{ fontSize: 12, color: "var(--text-2)", marginTop: 10, textAlign: "center" }}>Os horários do próximo mês ainda não foram liberados.</p>}
+            </div>
+          );
+        })()}
 
         <p style={{ fontSize: 13, fontWeight: 600, color: "var(--text-2)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 12 }}>3. Escolha o horário</p>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 28 }}>
