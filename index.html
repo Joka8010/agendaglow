@@ -361,9 +361,42 @@ const uid = (p = "id") => `${p}_${Math.random().toString(36).slice(2, 9)}`;
 const slugify = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
 // Monta um link wa.me com mensagem pronta — abre o WhatsApp de verdade pra você confirmar
 // manualmente com o cliente. Não existe envio automático: é só um atalho prático.
+const onlyDigits = (v) => String(v || "").replace(/\D/g, "");
+function formatPhone(v) {
+  const d = onlyDigits(v);
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return v || "";
+}
+// Janela de confirmação do próprio app (no lugar do confirm do navegador)
+let _confirmOpen = null;
+function confirmDialog(opts) {
+  return new Promise(resolve => {
+    if (!_confirmOpen) { resolve(window.confirm(opts.body || opts.title || "Confirmar?")); return; }
+    _confirmOpen({ ...opts, resolve });
+  });
+}
+function ConfirmHost() {
+  const [st, setSt] = useState(null);
+  useEffect(() => { _confirmOpen = setSt; return () => { _confirmOpen = null; }; }, []);
+  if (!st) return null;
+  const close = (v) => { const r = st.resolve; setSt(null); r(v); };
+  return (
+    <div className="modal-backdrop" style={{ zIndex: 400 }} onClick={(e) => { if (e.target === e.currentTarget) close(false); }}>
+      <div className="modal" style={{ maxWidth: 400 }}>
+        <h3 className="serif" style={{ fontSize: 20, fontWeight: 500, marginBottom: 10 }}>{st.title || "Confirmar"}</h3>
+        {st.body && <p style={{ fontSize: 14.5, color: "var(--text-1)", marginBottom: 22, lineHeight: 1.5 }}>{st.body}</p>}
+        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+          <button className="btn btn-ghost" onClick={() => close(false)}>{st.cancelLabel || "Voltar"}</button>
+          <button className="btn btn-primary" style={st.danger ? { background: "var(--danger)", borderColor: "var(--danger)" } : {}} onClick={() => close(true)}>{st.confirmLabel || "Confirmar"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 function buildWhatsappLink(phone, message) {
-  const digits = (phone || "").replace(/\D/g, "");
-  const withCountry = digits.startsWith("55") ? digits : `55${digits}`;
+  const digits = onlyDigits(phone);
+  const withCountry = (digits.length > 11 && digits.startsWith("55")) ? digits : `55${digits}`;
   return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
 }
 // WhatsApp de suporte/dúvidas da Buchiron (página de vendas)
@@ -499,12 +532,23 @@ const DB = {
     if (error || !data) return [];
     return data.map(r => ({ id: r.id, name: r.name, phone: r.phone || "" }));
   },
+  async findClientByPhone(studioId, phone) {
+    const d = onlyDigits(phone);
+    if (!d) return null;
+    try {
+      const { data, error } = await supabaseClient.from("clients").select("id,name,phone").eq("studio_id", studioId).eq("phone", d).limit(1);
+      if (error || !data || data.length === 0) return null;
+      return { id: data[0].id, name: data[0].name, phone: data[0].phone || "" };
+    } catch (e) { return null; }
+  },
   async createClient(studioId, { name, phone }) {
+    phone = onlyDigits(phone);
     const { data, error } = await supabaseClient.from("clients").insert({ studio_id: studioId, name, phone }).select().single();
     if (error) throw error;
     return { id: data.id, name: data.name, phone: data.phone || "" };
   },
   async updateClient(clientId, { name, phone }) {
+    phone = onlyDigits(phone);
     const { error } = await supabaseClient.from("clients").update({ name, phone }).eq("id", clientId);
     if (error) throw error;
   },
@@ -562,25 +606,38 @@ const DB = {
     const payload = {};
     if (patch.clientId !== undefined) payload.client_id = patch.clientId;
     if (patch.serviceId !== undefined) payload.service_id = patch.serviceId;
-    if (patch.date !== undefined) payload.date = patch.date; 
+    if (patch.date !== undefined) payload.date = patch.date;
     if (patch.price !== undefined) payload.price = patch.price;
     if (patch.time !== undefined) payload.time = patch.time;
     if (patch.status !== undefined) payload.status = patch.status;
     if (patch.endTime !== undefined) payload.end_time = patch.endTime;
-    const { data, error } = await supabaseClient.from("appointments").update(payload).eq("id", apptId).select();
+    if (patch.groupId !== undefined) payload.group_id = patch.groupId;
+    if (Object.keys(payload).length === 0) return;
+    const { error } = await supabaseClient.from("appointments").update(payload).eq("id", apptId);
     if (error) throw error;
-    if (!data || data.length === 0) throw new Error("O banco não gravou a alteração");
+    // Confere de verdade no banco (não depende do retorno do update): só dá erro se NÃO gravou
+    const { data: rows, error: e2 } = await supabaseClient.from("appointments").select("*").eq("id", apptId).limit(1);
+    if (e2) throw e2;
+    const row = rows && rows[0];
+    if (!row) throw new Error("O agendamento não foi encontrado no banco");
+    const same = (a, b) => String(a ?? "").slice(0, 5) === String(b ?? "").slice(0, 5);
+    if (payload.date !== undefined && String(row.date) !== String(payload.date)) throw new Error("O banco não gravou a nova data");
+    if (payload.time !== undefined && !same(row.time, payload.time)) throw new Error("O banco não gravou o novo horário");
+    if (payload.status !== undefined && row.status !== payload.status) throw new Error("O banco não gravou o novo status");
   },
   async deleteAppointment(apptId) {
     const { error } = await supabaseClient.from("appointments").delete().eq("id", apptId);
     if (error) throw error;
+    const { data: rows, error: e2 } = await supabaseClient.from("appointments").select("id").eq("id", apptId).limit(1);
+    if (e2) throw e2;
+    if (rows && rows.length > 0) throw new Error("O banco não permitiu apagar (sem permissão)");
   },
 
   // --- PAYMENTS (histórico da assinatura do estúdio) ---
   async listPayments(studioId) {
         const { data, error } = await supabaseClient.from("payments").select("*").eq("studio_id", studioId).order("date", { ascending: false });
         if (error || !data) return [];
-        return data.map(r => ({ id: r.id, label: r.label, amount: Number(r.amount), date: r.date || (r.created_at || "").slice(0, 10), method: r.method, status: r.status }));
+        return data.map(r => ({ id: r.id, label: String(r.label || "").replace(/Agenda Glow/g, "Buchiron Agenda"), amount: Number(r.amount), date: r.date || (r.created_at || "").slice(0, 10), method: r.method, status: r.status }));
       },
       async createPayment(studioId, { label, amount, method, status }) {
         const { error } = await supabaseClient.from("payments").insert({ studio_id: studioId, label, amount, method, status: status || "pago", date: todayISO() });
@@ -1451,6 +1508,7 @@ function AppointmentModal({ studio, onClose, onSave, editing, initialDate }) {
       <ModalHeader title={editing ? "Editar agendamento" : "Novo agendamento"} onClose={onClose} />
       <Field label="Cliente">
         <select value={clientId} onChange={e => setClientId(e.target.value)}>
+          {clientId && !studio.clients.some(c => c.id === clientId) && <option value={clientId}>Cliente (carregando...)</option>}
           {studio.clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
       </Field>
@@ -1506,7 +1564,17 @@ function AppointmentModal({ studio, onClose, onSave, editing, initialDate }) {
 
 function AgendaTab({ studio, updateStudio, onMenu }) {
   const toast = useToast();
-  const [selectedDate, setSelectedDate] = useState(todayISO());     const [blockModal, setBlockModal] = useState(false);     const [blockType, setBlockType] = useState("periodo");     const [blockStart, setBlockStart] = useState("08:00");     const [blockEnd, setBlockEnd] = useState("12:00");     const [blockReason, setBlockReason] = useState("");     const [blockDate, setBlockDate] = useState(todayISO());     const saveBlock = async () => {       if (blockType === "dia") {         await DB.createAppointment(studio.id, { clientId: null, serviceId: null, date: blockDate, time: "08:00", endTime: "18:00", status: "bloqueado", reason: blockReason });       } else {         await DB.createAppointment(studio.id, { clientId: null, serviceId: null, date: blockDate, time: blockStart, endTime: blockEnd, status: "bloqueado", reason: blockReason });       }       updateStudio({ ...studio, appointments: [...studio.appointments, { id: Date.now().toString(), clientId: null, serviceId: null, date: blockDate, time: blockType === "dia" ? "08:00" : blockStart, endTime: blockType === "dia" ? "18:00" : blockEnd, status: "bloqueado", reason: blockReason }] });       setBlockModal(false);       setBlockReason("");       toast("Horário bloqueado!");     };
+  const [selectedDate, setSelectedDate] = useState(todayISO());     const [blockModal, setBlockModal] = useState(false);     const [blockType, setBlockType] = useState("periodo");     const [blockStart, setBlockStart] = useState("08:00");     const [blockEnd, setBlockEnd] = useState("12:00");     const [blockReason, setBlockReason] = useState("");     const [blockDate, setBlockDate] = useState(todayISO());     const saveBlock = async () => {       try {         const addMin = (t, n) => { const [h, m] = t.split(":").map(Number); const x = h * 60 + m + n; return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
+        let bStart = blockStart, bEnd = blockEnd;
+        if (blockType === "dia") { bStart = "00:00"; bEnd = "23:59"; }
+        else if (blockType === "horas") { bEnd = addMin(blockStart, 30); }
+        else if (bEnd <= bStart) { toast("O horário final precisa ser depois do inicial", "error"); return; }
+        const created = await DB.createAppointment(studio.id, { clientId: null, serviceId: null, date: blockDate, time: bStart, endTime: bEnd, status: "bloqueado", reason: blockReason });
+        updateStudio({ ...studio, appointments: [...studio.appointments, created] });
+        setBlockModal(false);
+        setBlockReason("");
+        toast("Horário bloqueado!");
+      } catch (e) { console.error(e); toast("Não foi possível bloquear: " + (e.message || "tente novamente"), "error"); }     };
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
 
@@ -1535,6 +1603,15 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
   const saveAppt = async (data) => {
       const { serviceIds, ...rest } = data;
       const ids = serviceIds && serviceIds.length > 0 ? serviceIds : [data.serviceId];
+      // Aviso de data/hora que já passou (só em agendamento novo ou quando mudou a data/hora)
+      const mudouQuando = !editing || editing.date !== rest.date || String(editing.time).slice(0,5) !== String(rest.time).slice(0,5);
+      if (mudouQuando && rest.status !== "concluido" && rest.status !== "cancelado") {
+        const quando = new Date(`${rest.date}T${rest.time}:00`);
+        if (!isNaN(quando) && quando < new Date()) {
+          const okPassado = await confirmDialog({ title: "Data e hora já passaram", body: `${fmtDate(rest.date)} às ${rest.time} já passou. Quer marcar mesmo assim?`, confirmLabel: "Marcar mesmo assim" });
+          if (!okPassado) return;
+        }
+      }
       let fresh = studio.appointments;
       try { fresh = await DB.listAppointmentsStrict(studio.id); } catch (e) { console.error(e); }
       const conflito = fresh.some(a =>
@@ -1545,37 +1622,40 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
         rest.endTime > a.time
       );
       if (conflito) {
-        const confirmar = window.confirm("⚠️ Este horário já está ocupado por outro agendamento. Deseja marcar mesmo assim?");
-        if (!confirmar) return;
+        const ok = await confirmDialog({ title: "Horário ocupado", body: "Este horário já está ocupado por outro agendamento (ou bloqueio). Quer marcar mesmo assim?", confirmLabel: "Marcar mesmo assim" });
+        if (!ok) return;
       }
 
       if (editing) {
-        // Atualiza o serviço principal do registro existente
-        await DB.updateAppointment(editing.id, { ...rest, serviceId: ids[0], price: rest.price });
-        let appts = studio.appointments.map(a => a.id === editing.id ? { ...a, ...rest, serviceId: ids[0], price: rest.price } : a);
-        // Se marcou serviços extras na edição, cria linhas novas no mesmo grupo
-        const groupId = editing.groupId || editing.id;
-        if (!editing.groupId) {
-          await DB.updateAppointment(editing.id, { groupId });
-          appts = appts.map(a => a.id === editing.id ? { ...a, groupId } : a);
+        const groupId = editing.groupId || (ids.length > 1 ? editing.id : null);
+        // UMA única gravação do registro principal (inclui o grupo, se for o caso)
+        const patch = { ...rest, serviceId: ids[0], price: rest.price };
+        if (groupId && !editing.groupId) patch.groupId = groupId;
+        await DB.updateAppointment(editing.id, patch);
+        // Se faz parte de um grupo (vários serviços no mesmo horário), leva os outros junto
+        if (editing.groupId) {
+          const irmaos = studio.appointments.filter(x => x.groupId === editing.groupId && x.id !== editing.id);
+          for (const irmao of irmaos) {
+            await DB.updateAppointment(irmao.id, { clientId: rest.clientId, date: rest.date, time: rest.time, endTime: rest.endTime, status: rest.status });
+          }
         }
+        // Serviços extras marcados agora viram linhas novas no mesmo grupo
         for (let i = 1; i < ids.length; i++) {
-          const created = await DB.createAppointment(studio.id, { ...rest, serviceId: ids[i], groupId, price: rest.price });
-          appts = [...appts, created];
+          await DB.createAppointment(studio.id, { ...rest, serviceId: ids[i], groupId, price: rest.price });
         }
-        updateStudio({ ...studio, appointments: appts });
         toast("Agendamento atualizado");
       } else {
         const groupId = ids.length > 1 ? crypto.randomUUID() : null;
-        let appts = [...studio.appointments];
         for (const sid of ids) {
-          const created = await DB.createAppointment(studio.id, { ...rest, serviceId: sid, groupId });
-          appts = [...appts, created];
+          await DB.createAppointment(studio.id, { ...rest, serviceId: sid, groupId });
         }
-        updateStudio({ ...studio, appointments: appts });
         toast("Agendamento criado");
       }
-      try { updateStudio({ ...studio, appointments: await DB.listAppointmentsStrict(studio.id) }); } catch (e) { console.error(e); }
+      // Recarrega tudo do banco (agenda + clientes) para a tela refletir o que de fato foi gravado
+      try {
+        const [appts, clients] = await Promise.all([DB.listAppointmentsStrict(studio.id), DB.listClients(studio.id)]);
+        updateStudio({ ...studio, appointments: appts, clients: clients.length ? clients : studio.clients });
+      } catch (e) { console.error(e); }
       setModalOpen(false);
       setEditing(null);
     };
@@ -1583,22 +1663,33 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
  const removeAppt = async (id) => {
       const alvo = studio.appointments.find(x => x.id === id);
       const nomeCli = alvo && studio.clients.find(c => c.id === alvo.clientId);
-      if (!window.confirm("Tem certeza que quer APAGAR este agendamento" + (nomeCli ? " de " + nomeCli.name : "") + (alvo ? " (" + alvo.date.split("-").reverse().join("/") + " às " + alvo.time + ")" : "") + "?")) return;
-      await DB.deleteAppointment(id);
-      updateStudio({ ...studio, appointments: studio.appointments.filter(a => a.id !== id) });
-      toast("Agendamento removido", "info");
+      const ok = await confirmDialog({
+        title: "Apagar agendamento?",
+        body: (nomeCli ? nomeCli.name + " — " : "") + (alvo ? alvo.date.split("-").reverse().join("/") + " às " + alvo.time + ". " : "") + "Essa ação não pode ser desfeita.",
+        confirmLabel: "Apagar", danger: true,
+      });
+      if (!ok) return;
+      try {
+        await DB.deleteAppointment(id);
+        updateStudio({ ...studio, appointments: studio.appointments.filter(a => a.id !== id) });
+        toast("Agendamento apagado", "info");
+      } catch (e) { console.error(e); toast("Não foi possível apagar: " + (e.message || "tente novamente"), "error"); }
     };
 
     const approveAppt = async (id) => {
-      await DB.updateAppointment(id, { status: "confirmado" });
-      updateStudio({ ...studio, appointments: studio.appointments.map(a => a.id === id ? { ...a, status: "confirmado" } : a) });
-      toast("Agendamento confirmado");
+      try {
+        await DB.updateAppointment(id, { status: "confirmado" });
+        updateStudio({ ...studio, appointments: studio.appointments.map(a => a.id === id ? { ...a, status: "confirmado" } : a) });
+        toast("Agendamento confirmado");
+      } catch (e) { console.error(e); toast("Não foi possível confirmar: " + (e.message || "tente novamente"), "error"); }
     };
 
     const rejectAppt = async (id) => {
-      await DB.updateAppointment(id, { status: "cancelado" });
-      updateStudio({ ...studio, appointments: studio.appointments.map(a => a.id === id ? { ...a, status: "cancelado" } : a) });
-      toast("Agendamento recusado", "info");
+      try {
+        await DB.updateAppointment(id, { status: "cancelado" });
+        updateStudio({ ...studio, appointments: studio.appointments.map(a => a.id === id ? { ...a, status: "cancelado" } : a) });
+        toast("Agendamento recusado", "info");
+      } catch (e) { console.error(e); toast("Não foi possível recusar: " + (e.message || "tente novamente"), "error"); }
     };
 
   return (
@@ -1671,7 +1762,7 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
 
       <div style={{marginBottom:14}}>
         <p style={{fontSize:13.5,color:"var(--text-2)"}}>
-          {selectedDate === todayISO() ? "Hoje" : fmtDateLong(selectedDate)} — <b style={{color:"var(--text-0)"}}>{dayAppts.length}</b> agendamento{dayAppts.length!==1?"s":""}
+          {selectedDate === todayISO() ? "Hoje" : fmtDateLong(selectedDate)} — <b style={{color:"var(--text-0)"}}>{dayAppts.filter(a => a.status !== "bloqueado").length}</b> agendamento{dayAppts.filter(a => a.status !== "bloqueado").length!==1?"s":""}
         </p>
       </div>
 
@@ -1686,15 +1777,19 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
            if (a.status === "bloqueado") return (
             <div key={a.id} className="card" style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", borderLeft: "4px solid var(--danger)", background: "rgba(255,80,80,0.06)" }}>
               <div style={{ textAlign: "center", minWidth: 54 }}>
-                <p className="serif" style={{ fontSize: 18, fontWeight: 500 }}>{a.time}</p>
-                {a.endTime && <p style={{ fontSize: 11, color: "var(--danger)" }}>até {a.endTime}</p>}
+                {(a.endTime === "23:59" || (a.time === "08:00" && a.endTime === "18:00")) ? (
+                  <p style={{ fontSize: 12.5, fontWeight: 600, color: "var(--danger)" }}>Dia todo</p>
+                ) : (<>
+                  <p className="serif" style={{ fontSize: 18, fontWeight: 500 }}>{a.time}</p>
+                  {a.endTime && <p style={{ fontSize: 11, color: "var(--danger)" }}>até {a.endTime}</p>}
+                </>)}
               </div>
               <div style={{ fontSize: 20 }}>🚫</div>
               <div style={{ flex: 1 }}>
                 <p style={{ fontWeight: 600, color: "var(--danger)" }}>Horário bloqueado</p>
                 {a.reason && <p style={{ fontSize: 13, color: "var(--text-2)" }}>{a.reason}</p>}
               </div>
-              <button className="btn btn-ghost btn-sm" style={{ color: "var(--danger)" }} onClick={async () => { if (!window.confirm("Remover este bloqueio?")) return; await DB.deleteAppointment(a.id); updateStudio({ ...studio, appointments: studio.appointments.filter(x => x.id !== a.id) }); toast("Bloqueio removido"); }}>Remover</button>
+              <button className="btn btn-ghost btn-sm" style={{ color: "var(--danger)" }} onClick={async () => { const ok = await confirmDialog({ title: "Remover bloqueio?", body: "Os horários desse bloqueio voltam a ficar disponíveis para agendamento.", confirmLabel: "Remover", danger: true }); if (!ok) return; try { await DB.deleteAppointment(a.id); updateStudio({ ...studio, appointments: studio.appointments.filter(x => x.id !== a.id) }); toast("Bloqueio removido"); } catch (e) { console.error(e); toast("Não foi possível remover: " + (e.message || "tente novamente"), "error"); } }}>Remover</button>
             </div>
          );
       return (
@@ -1761,8 +1856,8 @@ const pendingAppts = studio.appointments.filter(a => a.status === "pendente").so
 /* ---------- Clients tab ---------- */
 function ClientModal({ onClose, onSave, editing }) {
   const [name, setName] = useState(editing?.name || "");
-  const [phone, setPhone] = useState(editing?.phone || "");
-  const canSave = name.trim().length >= 2 && phone.trim().length >= 8;
+  const [phone, setPhone] = useState(editing?.phone ? formatPhone(editing.phone) : "");
+  const canSave = name.trim().length >= 2 && onlyDigits(phone).length >= 10;
   return (
     <Modal onClose={onClose}>
       <ModalHeader title={editing ? "Editar cliente" : "Novo cliente"} onClose={onClose} />
@@ -1795,9 +1890,14 @@ function ClientsTab({ studio, updateStudio, onMenu }) {
   };
 
   const remove = async (id) => {
+    const c = studio.clients.find(x => x.id === id);
+    const ok = await confirmDialog({ title: "Remover cliente?", body: (c ? c.name + " será removido(a) da lista de clientes. " : "") + "Essa ação não pode ser desfeita.", confirmLabel: "Remover", danger: true });
+    if (!ok) return;
+    try {
     await DB.deleteClient(id);
     updateStudio({ ...studio, clients: studio.clients.filter(c => c.id !== id) });
     toast("Cliente removido", "info");
+    } catch (e) { console.error(e); toast("Não foi possível remover: " + (e.message || "tente novamente"), "error"); }
   };
 
   const visitsCount = (clientId) => studio.appointments.filter(a => a.clientId === clientId && a.status === "concluido").length;
@@ -1823,7 +1923,7 @@ function ClientsTab({ studio, updateStudio, onMenu }) {
               {filtered.map(c => (
                 <tr key={c.id}>
                   <td><div style={{ display: "flex", alignItems: "center", gap: 10 }}><Avatar name={c.name} size={32} /> {c.name}</div></td>
-                  <td style={{ color: "var(--text-1)" }}><Icon name="whatsapp" size={13} style={{ marginRight: 6, color: "var(--success)" }} />{c.phone}</td>
+                  <td style={{ color: "var(--text-1)" }}><Icon name="whatsapp" size={13} style={{ marginRight: 6, color: "var(--success)" }} />{formatPhone(c.phone)}</td>
                   <td>{visitsCount(c.id)}</td>
                   <td>
                     <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
@@ -1880,9 +1980,14 @@ function ServicesTab({ studio, updateStudio, onMenu }) {
     setModalOpen(false); setEditing(null);
   };
   const remove = async (id) => {
+    const sv = studio.services.find(x => x.id === id);
+    const ok = await confirmDialog({ title: "Excluir serviço?", body: (sv ? "\"" + sv.name + "\" será excluído. " : "") + "Agendamentos antigos desse serviço podem ficar sem o nome do serviço.", confirmLabel: "Excluir", danger: true });
+    if (!ok) return;
+    try {
     await DB.deleteService(id);
     updateStudio({ ...studio, services: studio.services.filter(s => s.id !== id) });
-    toast("Serviço removido", "info");
+    toast("Serviço excluído", "info");
+    } catch (e) { console.error(e); toast("Não foi possível excluir: " + (e.message || "tente novamente"), "error"); }
   };
 
   return (
@@ -2182,8 +2287,12 @@ function StudioApp({ studio, setStudio, onLogout }) {
     let stop = false;
     const refresh = async () => {
       try {
-        const appts = await DB.listAppointmentsStrict(studio.id);
-        if (!stop) setFullStudio(prev => ({ ...prev, appointments: appts }));
+        const [appts, clients, services] = await Promise.all([
+          DB.listAppointmentsStrict(studio.id),
+          DB.listClients(studio.id),
+          DB.listServices(studio.id),
+        ]);
+        if (!stop) setFullStudio(prev => ({ ...prev, appointments: appts, clients: (clients.length || !prev.clients.length) ? clients : prev.clients, services: (services.length || !prev.services.length) ? services : prev.services }));
       } catch (e) { console.error(e); }
     };
     const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
@@ -2816,28 +2925,44 @@ function PublicBookingPage({ slug, onGoLanding }) {
     const service = services.find(s => s.id === serviceId);
     const selectedDuration = service?.duration || 30;
     const dayAppointments = appointments.filter(a => a.date === date && a.status !== "cancelado");
-    const allSlots = []; for (let h = 8; h <= 19; h++) { allSlots.push(`${String(h).padStart(2,'0')}:00`); if (h < 17) allSlots.push(`${String(h).padStart(2,'0')}:30`); } const slots = allSlots.filter(t => { const m = timeToMin(t); return m + selectedDuration <= timeToMin("20:00"); });
+    const allSlots = []; for (let h = 8; h <= 19; h++) { allSlots.push(`${String(h).padStart(2,'0')}:00`); allSlots.push(`${String(h).padStart(2,'0')}:30`); }
+    const nowD = new Date(); const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+    const slots = allSlots.filter(t => { const m = timeToMin(t); return m + selectedDuration <= timeToMin("20:00") && !(date === todayISO() && m <= nowMin); });
     const isSlotTaken = (t) => {
       const startNew = timeToMin(t);
       const endNew = startNew + selectedDuration;
       return dayAppointments.some(a => {
-        const aService = services.find(s => s.id === a.serviceId);
-        const dur = aService?.duration || 30;
         const startExisting = timeToMin(a.time);
-        const endExisting = startExisting + dur;
+        let endExisting;
+        if (a.status === "bloqueado") {
+          // bloqueio vale pelo período gravado; "dia todo" (e o formato antigo 08:00–18:00) bloqueia o dia inteiro
+          const legacyDia = a.time === "08:00" && a.endTime === "18:00";
+          endExisting = legacyDia ? 24 * 60 : (a.endTime ? timeToMin(a.endTime) : startExisting + 30);
+          if (endExisting <= startExisting) endExisting = startExisting + 30;
+        } else {
+          const aService = services.find(s => s.id === a.serviceId);
+          endExisting = a.endTime ? timeToMin(a.endTime) : startExisting + (aService?.duration || 30);
+          if (endExisting <= startExisting) endExisting = startExisting + (aService?.duration || 30);
+        }
         return startNew < endExisting && endNew > startExisting;
       });
     }; 
-  const canBook = serviceId && date && time && name.trim().length >= 2 && phone.trim().length >= 8;
+  const canBook = serviceId && date && time && name.trim().length >= 2 && onlyDigits(phone).length >= 10;
 
   const confirm = async () => {
     setSubmitting(true);
     try {
-      const client = await DB.createClient(studio.id, { name, phone });
-      await DB.createAppointment(studio.id, { clientId: client.id, serviceId, date, time, status: "pendente" });
+      // Se o WhatsApp já é de um cliente cadastrado, usa o cadastro existente (compara só os dígitos)
+      const existente = await DB.findClientByPhone(studio.id, phone);
+      const client = existente || await DB.createClient(studio.id, { name, phone });
+      const endMin = timeToMin(time) + selectedDuration;
+      const endTime = `${String(Math.floor(endMin / 60)).padStart(2, "0")}:${String(endMin % 60).padStart(2, "0")}`;
+      await DB.createAppointment(studio.id, { clientId: client.id, serviceId, date, time, endTime, status: "pendente" });
       setDone(true);
     } catch (e) {
+      console.error(e);
       setSubmitting(false);
+      alert("Não foi possível enviar seu agendamento agora. Confira sua conexão e tente de novo.");
     }
   };
 
@@ -3117,6 +3242,7 @@ function Root() {
     <AppCtx.Provider value={ctx}>
       {content}
       <Toast toast={toast} />
+      <ConfirmHost />
     </AppCtx.Provider>
   );
 }
