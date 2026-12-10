@@ -70,12 +70,16 @@ if ('serviceWorker' in navigator) {
 }
 </script>
 
+<link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://zmvutobctfjtzkuzoqqm.supabase.co" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,400;1,9..144,500&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
-<script src="https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+<script>window.supabase || document.write('<script src="https://unpkg.com/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"><\/script>');</script>
 <style>
   :root{
     --bg-0:#0F0D12;
@@ -640,7 +644,7 @@ function ConfirmHost() {
   return React.createElement("div", {
     className: "modal-backdrop",
     style: {
-      zIndex: 400
+      zIndex: 1200
     },
     onClick: e => {
       if (e.target === e.currentTarget) close(false);
@@ -683,7 +687,33 @@ function ConfirmHost() {
     onClick: () => close(true)
   }, st.confirmLabel || "Confirmar"))));
 }
+const stripEmoji = t => String(t || "").replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/gu, "").replace(/ {2,}/g, " ").trim();
+function maskPhone(v) {
+  const d = onlyDigits(v).slice(0, 11);
+  if (d.length <= 2) return d;
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+}
+const lastDayOfMonthISO = iso => {
+  const {
+    year,
+    month
+  } = isoToYearMonth(iso);
+  return `${year}-${String(month).padStart(2, "0")}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+};
+const PAY_METHODS = [{
+  id: "pix",
+  label: "Pix"
+}, {
+  id: "cartao",
+  label: "Cartão"
+}, {
+  id: "dinheiro",
+  label: "Dinheiro"
+}];
 function buildWhatsappLink(phone, message) {
+  message = stripEmoji(message);
   const digits = onlyDigits(phone);
   const withCountry = digits.length > 11 && digits.startsWith("55") ? digits : `55${digits}`;
   return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
@@ -704,7 +734,7 @@ function SupportWhatsappLink({
     }
   }, "Tirar dúvidas no WhatsApp");
 }
-const DEFAULT_MSG_CONFIRMACAO = "Oi, {nome}! Confirmando seu horário de {servico} no dia {data} às {hora}. Te esperamos! ✨";
+const DEFAULT_MSG_CONFIRMACAO = "Oi, {nome}! Confirmando seu horário de {servico} no dia {data} às {hora}. Te esperamos!";
 const DEFAULT_MSG_LEMBRETE = "Oi, {nome}! Passando para lembrar do seu horário de {servico} no dia {data} às {hora}. Pode confirmar sua presença?";
 function fillMessage(template, vars) {
   return (template || "").replace(/\{(nome|servico|data|hora|studio)\}/gi, (_, k) => vars[k.toLowerCase()] != null ? String(vars[k.toLowerCase()]).trim() : "").replace(/ {2,}/g, " ");
@@ -781,11 +811,14 @@ function mapStudioRow(row, owner) {
     msgLembrete: row.msg_lembrete || "",
     agendaLiberadaAte: row.agenda_liberada_ate || "",
     horario: row.horario_funcionamento || null,
+    endereco: row.endereco || "",
+    logoUrl: row.logo_url || "",
     color: row.color || "lilac",
     clients: [],
     services: [],
     appointments: [],
-    payments: []
+    payments: [],
+    clientPayments: []
   };
 }
 const DB = {
@@ -886,6 +919,121 @@ const DB = {
     } = await supabaseClient.from("studios").select("agenda_liberada_ate").eq("id", studioId).limit(1);
     if (e2) throw e2;
     if (!data || !data[0] || (data[0].agenda_liberada_ate || "") !== (value || "")) throw new Error("O banco não gravou a alteração");
+  },
+  async saveProfile(studioId, {
+    endereco,
+    logoUrl
+  }) {
+    const {
+      error
+    } = await supabaseClient.from("studios").update({
+      endereco: endereco || null,
+      logo_url: logoUrl || null
+    }).eq("id", studioId);
+    if (error) throw error;
+    const {
+      data,
+      error: e2
+    } = await supabaseClient.from("studios").select("endereco,logo_url").eq("id", studioId).limit(1);
+    if (e2) throw e2;
+    if (!data || !data[0] || (data[0].endereco || "") !== (endereco || "") || (data[0].logo_url || "") !== (logoUrl || "")) throw new Error("O banco não gravou a alteração");
+  },
+  async getStudioWithServices(slug) {
+    try {
+      const {
+        data,
+        error
+      } = await supabaseClient.from("studios").select("*, services(*)").eq("slug", slug).maybeSingle();
+      if (!error && data) {
+        const svcs = (data.services || []).map(r => ({
+          id: r.id,
+          name: r.name,
+          duration: r.duration,
+          price: Number(r.price)
+        })).sort((a, b) => a.name.localeCompare(b.name));
+        return {
+          studio: mapStudioRow(data, {
+            name: data.name,
+            email: ""
+          }),
+          services: svcs
+        };
+      }
+    } catch (e) {
+      console.error(e);
+    }
+    const found = await DB.getStudioBySlug(slug);
+    if (!found) return null;
+    return {
+      studio: found,
+      services: await DB.listServices(found.id)
+    };
+  },
+  async listClientPayments(studioId) {
+    try {
+      const {
+        data,
+        error
+      } = await supabaseClient.from("client_payments").select("*").eq("studio_id", studioId).order("paid_at", {
+        ascending: false
+      }).limit(5000);
+      if (error) throw error;
+      return (data || []).map(r => ({
+        id: r.id,
+        appointmentId: r.appointment_id,
+        clientId: r.client_id,
+        amount: Number(r.amount),
+        method: r.method,
+        paidAt: r.paid_at,
+        note: r.note || ""
+      }));
+    } catch (e) {
+      console.error(e);
+      return [];
+    }
+  },
+  async createClientPayment(studioId, {
+    appointmentId,
+    clientId,
+    amount,
+    method,
+    paidAt,
+    note
+  }) {
+    const {
+      data,
+      error
+    } = await supabaseClient.from("client_payments").insert({
+      studio_id: studioId,
+      appointment_id: appointmentId || null,
+      client_id: clientId || null,
+      amount,
+      method,
+      paid_at: paidAt,
+      note: note || null
+    }).select().single();
+    if (error) throw error;
+    return {
+      id: data.id,
+      appointmentId: data.appointment_id,
+      clientId: data.client_id,
+      amount: Number(data.amount),
+      method: data.method,
+      paidAt: data.paid_at,
+      note: data.note || ""
+    };
+  },
+  async deleteClientPayment(id) {
+    const {
+      error
+    } = await supabaseClient.from("client_payments").delete().eq("id", id);
+    if (error) throw error;
+    const {
+      data,
+      error: e2
+    } = await supabaseClient.from("client_payments").select("id").eq("id", id).limit(1);
+    if (e2) throw e2;
+    if (data && data.length > 0) throw new Error("O banco não permitiu apagar");
   },
   async saveHorario(studioId, horario) {
     const {
@@ -3285,6 +3433,11 @@ function MonthCalendar({
     }
   }, React.createElement("div", {
     style: {
+      maxWidth: 460,
+      margin: "0 auto"
+    }
+  }, React.createElement("div", {
+    style: {
       display: "flex",
       alignItems: "center",
       justifyContent: "space-between",
@@ -3381,7 +3534,7 @@ function MonthCalendar({
       setCurMonth(today.slice(0, 8) + "01");
       onSelect(today);
     }
-  }, "Ir para hoje")));
+  }, "Ir para hoje"))));
 }
 function AppointmentModal({
   studio,
@@ -3615,6 +3768,450 @@ function AppointmentModal({
     }
   }, editing ? "Salvar alterações" : "Criar agendamento"));
 }
+function PaymentModal({
+  studio,
+  updateStudio,
+  appt,
+  onClose
+}) {
+  const toast = useToast();
+  const groupRows = appt ? appt.groupId ? studio.appointments.filter(x => x.groupId === appt.groupId && x.date === appt.date) : [appt] : [];
+  const rowIds = groupRows.map(r => r.id);
+  const defaultValue = (() => {
+    if (!appt) return "";
+    if (appt.price != null) return Number(appt.price);
+    return groupRows.reduce((sum, r) => sum + (studio.services.find(sv => sv.id === r.serviceId)?.price || 0), 0);
+  })();
+  const existing = appt ? studio.clientPayments.filter(p => rowIds.includes(p.appointmentId)) : [];
+  const [clientId, setClientId] = useState(appt?.clientId || studio.clients[0]?.id || "");
+  const [amount, setAmount] = useState(defaultValue === "" ? "" : String(defaultValue));
+  const [method, setMethod] = useState("pix");
+  const [paidAt, setPaidAt] = useState(todayISO());
+  const [note, setNote] = useState("");
+  const [concluir, setConcluir] = useState(!!appt && appt.status !== "concluido" && appt.status !== "cancelado");
+  const [saving, setSaving] = useState(false);
+  const clientName = id => studio.clients.find(c => c.id === id)?.name || "Cliente";
+  const save = async () => {
+    const value = Number(String(amount).replace(",", "."));
+    if (!(value > 0)) {
+      toast("Informe o valor recebido", "error");
+      return;
+    }
+    if (!clientId) {
+      toast("Escolha a cliente", "error");
+      return;
+    }
+    setSaving(true);
+    try {
+      const created = await DB.createClientPayment(studio.id, {
+        appointmentId: appt ? appt.id : null,
+        clientId,
+        amount: value,
+        method,
+        paidAt,
+        note: note.trim()
+      });
+      let appts = studio.appointments;
+      if (appt && concluir) {
+        for (const id of rowIds) await DB.updateAppointment(id, {
+          status: "concluido"
+        });
+        appts = appts.map(a => rowIds.includes(a.id) ? {
+          ...a,
+          status: "concluido"
+        } : a);
+      }
+      updateStudio({
+        ...studio,
+        appointments: appts,
+        clientPayments: [created, ...studio.clientPayments]
+      });
+      toast("Pagamento registrado");
+      onClose();
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível registrar: " + (e.message || "tente novamente"), "error");
+    }
+    setSaving(false);
+  };
+  const removePayment = async p => {
+    const ok = await confirmDialog({
+      title: "Remover pagamento?",
+      body: `${fmtBRL(p.amount)} em ${fmtDate(p.paidAt)} será removido do histórico.`,
+      confirmLabel: "Remover",
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      await DB.deleteClientPayment(p.id);
+      updateStudio({
+        ...studio,
+        clientPayments: studio.clientPayments.filter(x => x.id !== p.id)
+      });
+      toast("Pagamento removido", "info");
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível remover: " + (e.message || "tente novamente"), "error");
+    }
+  };
+  const inputStyle = {
+    width: "100%",
+    background: "var(--bg-2)",
+    border: "1px solid var(--line)",
+    borderRadius: 8,
+    padding: "8px 12px",
+    color: "var(--text-1)",
+    fontSize: 14
+  };
+  return React.createElement(Modal, {
+    onClose: onClose
+  }, React.createElement(ModalHeader, {
+    title: appt ? "Pagamento do atendimento" : "Registrar pagamento",
+    onClose: onClose
+  }), appt && React.createElement("p", {
+    style: {
+      fontSize: 13.5,
+      color: "var(--text-2)",
+      marginBottom: 14
+    }
+  }, clientName(appt.clientId), " · ", fmtDate(appt.date), " às ", appt.time), existing.length > 0 && React.createElement("div", {
+    className: "card",
+    style: {
+      background: "var(--bg-1)",
+      padding: 12,
+      marginBottom: 16
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      fontWeight: 600,
+      marginBottom: 8,
+      color: "var(--success)"
+    }
+  }, "Já registrado neste atendimento"), existing.map(p => React.createElement("div", {
+    key: p.id,
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      fontSize: 13.5,
+      padding: "4px 0"
+    }
+  }, React.createElement("span", {
+    style: {
+      flex: 1
+    }
+  }, fmtBRL(p.amount), " · ", PAY_METHODS.find(m => m.id === p.method)?.label || p.method, " · ", fmtDate(p.paidAt)), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    style: {
+      color: "var(--danger)",
+      padding: 6
+    },
+    onClick: () => removePayment(p)
+  }, "Remover")))), !appt && React.createElement(Field, {
+    label: "Cliente"
+  }, React.createElement("select", {
+    value: clientId,
+    onChange: e => setClientId(e.target.value)
+  }, studio.clients.map(c => React.createElement("option", {
+    key: c.id,
+    value: c.id
+  }, c.name)))), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 12,
+      flexWrap: "wrap"
+    }
+  }, React.createElement(Field, {
+    label: "Valor recebido (R$)"
+  }, React.createElement("input", {
+    type: "number",
+    min: "0",
+    step: "0.01",
+    value: amount,
+    onChange: e => setAmount(e.target.value),
+    style: inputStyle
+  })), React.createElement(Field, {
+    label: "Forma de pagamento"
+  }, React.createElement("select", {
+    value: method,
+    onChange: e => setMethod(e.target.value)
+  }, PAY_METHODS.map(m => React.createElement("option", {
+    key: m.id,
+    value: m.id
+  }, m.label)))), React.createElement(Field, {
+    label: "Data do pagamento"
+  }, React.createElement("input", {
+    type: "date",
+    value: paidAt,
+    onChange: e => setPaidAt(e.target.value),
+    style: inputStyle
+  }))), React.createElement(Field, {
+    label: "Observação (opcional)"
+  }, React.createElement("input", {
+    type: "text",
+    value: note,
+    onChange: e => setNote(e.target.value),
+    placeholder: "Ex: sinal, pagou metade...",
+    style: inputStyle
+  })), appt && appt.status !== "concluido" && appt.status !== "cancelado" && React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      fontSize: 13.5,
+      marginBottom: 18,
+      cursor: "pointer"
+    }
+  }, React.createElement("input", {
+    type: "checkbox",
+    checked: concluir,
+    onChange: e => setConcluir(e.target.checked),
+    style: {
+      width: 18,
+      height: 18
+    }
+  }), "Marcar o atendimento como concluído"), React.createElement("button", {
+    className: "btn btn-primary btn-block",
+    onClick: save,
+    disabled: saving,
+    style: {
+      opacity: saving ? 0.7 : 1
+    }
+  }, saving ? "Salvando..." : "Registrar pagamento"));
+}
+function ClientPaymentsTab({
+  studio,
+  updateStudio,
+  onMenu
+}) {
+  const toast = useToast();
+  const monthStart = todayISO().slice(0, 7) + "-01";
+  const [startDate, setStartDate] = useState(monthStart);
+  const [endDate, setEndDate] = useState(lastDayOfMonthISO(monthStart));
+  const [clientFilter, setClientFilter] = useState("");
+  const [view, setView] = useState("data");
+  const [modalOpen, setModalOpen] = useState(false);
+  const clientName = id => studio.clients.find(c => c.id === id)?.name || "Cliente";
+  const list = studio.clientPayments.filter(p => p.paidAt >= startDate && p.paidAt <= endDate && (!clientFilter || p.clientId === clientFilter));
+  const total = list.reduce((sum, p) => sum + p.amount, 0);
+  const byMethod = PAY_METHODS.map(m => ({
+    ...m,
+    total: list.filter(p => p.method === m.id).reduce((sum, p) => sum + p.amount, 0)
+  }));
+  const byClient = Object.values(list.reduce((acc, p) => {
+    const k = p.clientId || "x";
+    acc[k] = acc[k] || {
+      clientId: p.clientId,
+      total: 0,
+      count: 0,
+      last: ""
+    };
+    acc[k].total += p.amount;
+    acc[k].count += 1;
+    if (p.paidAt > acc[k].last) acc[k].last = p.paidAt;
+    return acc;
+  }, {})).sort((a, b) => b.total - a.total);
+  const removePayment = async p => {
+    const ok = await confirmDialog({
+      title: "Remover pagamento?",
+      body: `${fmtBRL(p.amount)} de ${clientName(p.clientId)} em ${fmtDate(p.paidAt)} será removido do histórico.`,
+      confirmLabel: "Remover",
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      await DB.deleteClientPayment(p.id);
+      updateStudio({
+        ...studio,
+        clientPayments: studio.clientPayments.filter(x => x.id !== p.id)
+      });
+      toast("Pagamento removido", "info");
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível remover: " + (e.message || "tente novamente"), "error");
+    }
+  };
+  const inputStyle = {
+    background: "var(--bg-2)",
+    border: "1px solid var(--line)",
+    borderRadius: 8,
+    padding: "8px 12px",
+    color: "var(--text-1)",
+    fontSize: 14
+  };
+  return React.createElement("div", null, React.createElement(TopBar, {
+    title: "Pagamentos",
+    onMenu: onMenu,
+    right: React.createElement("button", {
+      className: "btn btn-primary btn-sm",
+      onClick: () => setModalOpen(true)
+    }, React.createElement(Icon, {
+      name: "plus",
+      size: 15
+    }), " Registrar pagamento")
+  }), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 12,
+      alignItems: "flex-end",
+      flexWrap: "wrap",
+      marginBottom: 16
+    }
+  }, React.createElement("div", null, React.createElement("label", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      display: "block",
+      marginBottom: 4
+    }
+  }, "De"), React.createElement("input", {
+    type: "date",
+    value: startDate,
+    onChange: e => setStartDate(e.target.value),
+    style: inputStyle
+  })), React.createElement("div", null, React.createElement("label", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      display: "block",
+      marginBottom: 4
+    }
+  }, "Até"), React.createElement("input", {
+    type: "date",
+    value: endDate,
+    onChange: e => setEndDate(e.target.value),
+    style: inputStyle
+  })), React.createElement("div", null, React.createElement("label", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      display: "block",
+      marginBottom: 4
+    }
+  }, "Cliente"), React.createElement("select", {
+    value: clientFilter,
+    onChange: e => setClientFilter(e.target.value),
+    style: inputStyle
+  }, React.createElement("option", {
+    value: ""
+  }, "Todas"), studio.clients.map(c => React.createElement("option", {
+    key: c.id,
+    value: c.id
+  }, c.name))))), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 14,
+      flexWrap: "wrap",
+      marginBottom: 20
+    }
+  }, React.createElement(StatCard, {
+    icon: "money",
+    label: `Recebido no período (${list.length})`,
+    value: fmtBRL(total),
+    tone: "success"
+  }), byMethod.map(m => React.createElement(StatCard, {
+    key: m.id,
+    icon: "chart",
+    label: m.label,
+    value: fmtBRL(m.total),
+    tone: "lilac"
+  }))), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      marginBottom: 14
+    }
+  }, [{
+    id: "data",
+    label: "Por data"
+  }, {
+    id: "cliente",
+    label: "Por cliente"
+  }].map(v => React.createElement("button", {
+    key: v.id,
+    onClick: () => setView(v.id),
+    style: {
+      padding: "7px 14px",
+      borderRadius: 8,
+      fontSize: 13,
+      cursor: "pointer",
+      border: view === v.id ? "2px solid var(--lilac)" : "1px solid var(--line)",
+      background: view === v.id ? "rgba(199,125,255,0.12)" : "var(--bg-2)",
+      color: "var(--text-1)"
+    }
+  }, v.label))), list.length === 0 ? React.createElement(EmptyState, {
+    icon: "money",
+    title: "Nenhum pagamento neste período",
+    body: "Registre o que as clientes pagaram pelo botão acima ou pelo ícone de dinheiro em cada agendamento da agenda."
+  }) : view === "data" ? React.createElement("div", {
+    className: "card",
+    style: {
+      padding: 0,
+      overflow: "hidden"
+    }
+  }, React.createElement("div", {
+    className: "table-wrap"
+  }, React.createElement("table", null, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Data"), React.createElement("th", null, "Cliente"), React.createElement("th", null, "Forma"), React.createElement("th", null, "Observação"), React.createElement("th", {
+    style: {
+      textAlign: "right"
+    }
+  }, "Valor"), React.createElement("th", null))), React.createElement("tbody", null, list.slice().sort((a, b) => b.paidAt.localeCompare(a.paidAt)).map(p => React.createElement("tr", {
+    key: p.id
+  }, React.createElement("td", {
+    style: {
+      color: "var(--text-2)"
+    }
+  }, fmtDate(p.paidAt)), React.createElement("td", null, clientName(p.clientId)), React.createElement("td", null, PAY_METHODS.find(m => m.id === p.method)?.label || p.method), React.createElement("td", {
+    style: {
+      color: "var(--text-2)"
+    }
+  }, p.note), React.createElement("td", {
+    style: {
+      textAlign: "right",
+      fontWeight: 600
+    }
+  }, fmtBRL(p.amount)), React.createElement("td", null, React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    style: {
+      padding: 7,
+      color: "var(--danger)"
+    },
+    onClick: () => removePayment(p),
+    "aria-label": "Remover pagamento"
+  }, React.createElement(Icon, {
+    name: "trash",
+    size: 14
+  }))))))))) : React.createElement("div", {
+    className: "card",
+    style: {
+      padding: 0,
+      overflow: "hidden"
+    }
+  }, React.createElement("div", {
+    className: "table-wrap"
+  }, React.createElement("table", null, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Cliente"), React.createElement("th", null, "Pagamentos"), React.createElement("th", null, "Último"), React.createElement("th", {
+    style: {
+      textAlign: "right"
+    }
+  }, "Total"))), React.createElement("tbody", null, byClient.map(c => React.createElement("tr", {
+    key: c.clientId || "x"
+  }, React.createElement("td", null, clientName(c.clientId)), React.createElement("td", null, c.count), React.createElement("td", {
+    style: {
+      color: "var(--text-2)"
+    }
+  }, fmtDate(c.last)), React.createElement("td", {
+    style: {
+      textAlign: "right",
+      fontWeight: 600
+    }
+  }, fmtBRL(c.total)))))))), modalOpen && React.createElement(PaymentModal, {
+    studio: studio,
+    updateStudio: updateStudio,
+    appt: null,
+    onClose: () => setModalOpen(false)
+  }));
+}
 function AgendaTab({
   studio,
   updateStudio,
@@ -3674,6 +4271,10 @@ function AgendaTab({
   const getClient = id => studio.clients.find(c => c.id === id);
   const getService = id => studio.services.find(s => s.id === id);
   const [lembrados, setLembrados] = useState({});
+  const [payAppt, setPayAppt] = useState(null);
+  const paidIds = new Set(studio.clientPayments.map(p => p.appointmentId).filter(Boolean));
+  const isPaid = a => paidIds.has(a.id) || a.groupId && studio.appointments.some(x => x.groupId === a.groupId && x.date === a.date && paidIds.has(x.id));
+  const hasCombo = a => !!a.groupId && studio.appointments.filter(x => x.groupId === a.groupId && x.date === a.date).length > 1;
   const serviceNamesFor = a => {
     const rows = a.groupId ? studio.appointments.filter(x => x.groupId === a.groupId && x.date === a.date) : [a];
     return rows.map(x => (getService(x.serviceId)?.name || "").trim()).filter(Boolean).join(" + ");
@@ -3826,6 +4427,15 @@ function AgendaTab({
     }
   };
   const rejectAppt = async id => {
+    const alvo = studio.appointments.find(x => x.id === id);
+    const nomeCli = alvo && studio.clients.find(c => c.id === alvo.clientId);
+    const okRecusar = await confirmDialog({
+      title: "Recusar agendamento?",
+      body: (nomeCli ? nomeCli.name + " — " : "") + (alvo ? fmtDate(alvo.date) + " às " + alvo.time + ". " : "") + "O horário volta a ficar livre.",
+      confirmLabel: "Recusar",
+      danger: true
+    });
+    if (!okRecusar) return;
     try {
       await DB.updateAppointment(id, {
         status: "cancelado"
@@ -4184,19 +4794,38 @@ function AgendaTab({
         fontWeight: 600,
         fontSize: 14.5
       }
-    }, client?.name), React.createElement("p", {
+    }, client?.name), client?.phone && React.createElement("p", {
+      style: {
+        fontSize: 12.5,
+        color: "var(--text-2)"
+      }
+    }, formatPhone(client.phone)), React.createElement("p", {
       style: {
         fontSize: 13,
         color: "var(--text-2)"
       }
-    }, service?.name, " · ", fmtBRL(a.price != null ? a.price : service?.price || 0))), React.createElement(StatusBadge, {
+    }, service?.name, " · ", fmtBRL(a.price != null ? a.price : service?.price || 0))), isPaid(a) && React.createElement("span", {
+      className: "badge badge-success"
+    }, "Pago"), React.createElement(StatusBadge, {
       status: a.status
     }), React.createElement("div", {
       style: {
         display: "flex",
         gap: 6
       }
-    }, a.status !== "cancelado" && reminderFor(a) && React.createElement("a", {
+    }, a.status !== "cancelado" && React.createElement("button", {
+      className: "btn btn-ghost btn-sm",
+      style: {
+        padding: 8,
+        color: isPaid(a) ? "var(--success)" : "var(--gold)"
+      },
+      onClick: () => setPayAppt(a),
+      "aria-label": "Registrar pagamento",
+      title: isPaid(a) ? "Ver ou registrar pagamento" : "Registrar pagamento"
+    }, React.createElement(Icon, {
+      name: "money",
+      size: 15
+    })), reminderFor(a) && React.createElement("a", {
       className: "btn btn-ghost btn-sm",
       style: {
         padding: 8,
@@ -4206,7 +4835,7 @@ function AgendaTab({
       target: "_blank",
       rel: "noopener noreferrer",
       "aria-label": "Lembrar pelo WhatsApp",
-      title: a.groupId ? "Lembrar pelo WhatsApp (a mensagem inclui todos os serviços deste horário)" : "Lembrar pelo WhatsApp"
+      title: hasCombo(a) ? "Lembrar pelo WhatsApp (a mensagem inclui todos os serviços deste horário)" : "Lembrar pelo WhatsApp"
     }, React.createElement(Icon, {
       name: "whatsapp",
       size: 15
@@ -4364,7 +4993,12 @@ function AgendaTab({
       background: "var(--danger)",
       borderColor: "var(--danger)"
     }
-  }, "Confirmar bloqueio")), modalOpen && React.createElement(AppointmentModal, {
+  }, "Confirmar bloqueio")), payAppt && React.createElement(PaymentModal, {
+    studio: studio,
+    updateStudio: updateStudio,
+    appt: payAppt,
+    onClose: () => setPayAppt(null)
+  }), modalOpen && React.createElement(AppointmentModal, {
     studio: studio,
     editing: editing,
     onClose: () => {
@@ -4406,9 +5040,9 @@ function ClientModal({
     label: "WhatsApp"
   }, React.createElement("input", {
     type: "tel",
-    placeholder: "11 99999-0000",
+    placeholder: "(11) 99999-0000",
     value: phone,
-    onChange: e => setPhone(e.target.value)
+    onChange: e => setPhone(maskPhone(e.target.value))
   })), React.createElement("button", {
     className: "btn btn-primary btn-block",
     disabled: !canSave,
@@ -4432,6 +5066,11 @@ function ClientsTab({
   const [search, setSearch] = useState("");
   const filtered = studio.clients.filter(c => c.name.toLowerCase().includes(search.toLowerCase()));
   const save = async data => {
+    const dup = studio.clients.find(c => c.id !== (editing && editing.id) && onlyDigits(c.phone) === onlyDigits(data.phone));
+    if (dup) {
+      toast(`Já existe uma cliente com esse WhatsApp: ${dup.name}`, "error");
+      return;
+    }
     if (editing) {
       await DB.updateClient(editing.id, data);
       updateStudio({
@@ -4869,7 +5508,7 @@ function PaymentsTab({
   const todayStr = todayISO();
   const firstDay = todayStr.slice(0, 7) + "-01";
   const [startDate, setStartDate] = React.useState(firstDay);
-  const [endDate, setEndDate] = React.useState(todayStr);
+  const [endDate, setEndDate] = React.useState(lastDayOfMonthISO(firstDay));
   const totalReceived = studio.payments.filter(p => p.status === "pago").reduce((s, p) => s + p.amount, 0);
   const thisMonth = studio.payments.filter(p => p.status === "pago" && p.date.slice(0, 7) === todayStr.slice(0, 7)).reduce((s, p) => s + p.amount, 0);
   const periodAppointments = studio.appointments.filter(a => a.status !== "cancelado" && a.status !== "bloqueado" && a.date >= startDate && a.date <= endDate);
@@ -4889,6 +5528,7 @@ function PaymentsTab({
   const doneTotal = doneAppts.reduce((s, a) => s + valueOf(a), 0);
   const forecastTotal = forecastAppts.reduce((s, a) => s + valueOf(a), 0);
   const uniqueClients = new Set(doneAppts.map(a => a.clientId).filter(Boolean)).size;
+  const receivedTotal = (studio.clientPayments || []).filter(p => p.paidAt >= startDate && p.paidAt <= endDate).reduce((sum, p) => sum + p.amount, 0);
   return React.createElement("div", null, React.createElement(TopBar, {
     title: "Faturamento",
     onMenu: onMenu
@@ -4950,9 +5590,14 @@ function PaymentsTab({
     }
   }, React.createElement(StatCard, {
     icon: "money",
-    label: `Faturamento — concluídos (${doneAppts.length})`,
-    value: fmtBRL(doneTotal),
+    label: "Recebido (pagamentos registrados)",
+    value: fmtBRL(receivedTotal),
     tone: "success"
+  }), React.createElement(StatCard, {
+    icon: "chart",
+    label: `Atendimentos concluídos (${doneAppts.length})`,
+    value: fmtBRL(doneTotal),
+    tone: "gold"
   }), React.createElement(StatCard, {
     icon: "scissors",
     label: `Previsto — confirmados e pendentes (${forecastAppts.length})`,
@@ -5016,6 +5661,49 @@ function ConfigTab({
       toast("Não foi possível salvar: " + (e.message || "tente novamente"), "error");
     }
     setSavingMonth(false);
+  };
+  const [endereco, setEndereco] = useState(studio.endereco || "");
+  const [logoUrl, setLogoUrl] = useState(studio.logoUrl || "");
+  const [savingProfile, setSavingProfile] = useState(false);
+  const onLogoFile = e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 240,
+          canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const side = Math.min(img.width, img.height);
+        ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+        setLogoUrl(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.onerror = () => toast("Não consegui ler essa imagem. Tente outra (JPG ou PNG).", "error");
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  };
+  const saveProfile = async () => {
+    setSavingProfile(true);
+    try {
+      await DB.saveProfile(studio.id, {
+        endereco: endereco.trim(),
+        logoUrl
+      });
+      updateStudio({
+        ...studio,
+        endereco: endereco.trim(),
+        logoUrl
+      });
+      toast("Perfil da página de agendamento salvo");
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível salvar: " + (e.message || "tente novamente"), "error");
+    }
+    setSavingProfile(false);
   };
   const [hor, setHor] = useState(getHorario(studio));
   const [savingHor, setSavingHor] = useState(false);
@@ -5187,6 +5875,78 @@ function ConfigTab({
       lineHeight: 1.6
     }
   }, "Esse número aparece na sua página de agendamento, para o cliente falar com você em caso de dúvida.")), React.createElement("div", {
+    className: "card"
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      marginBottom: 4
+    }
+  }, React.createElement(Icon, {
+    name: "users",
+    size: 16,
+    style: {
+      marginRight: 6,
+      color: "var(--lilac)"
+    }
+  }), "Logo e endereço na página de agendamento"), React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-2)",
+      marginBottom: 14,
+      lineHeight: 1.6
+    }
+  }, "Aparecem no topo do link que suas clientes abrem."), React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 14,
+      marginBottom: 14,
+      flexWrap: "wrap"
+    }
+  }, logoUrl ? React.createElement("img", {
+    src: logoUrl,
+    alt: "Logo",
+    style: {
+      width: 64,
+      height: 64,
+      borderRadius: "50%",
+      objectFit: "cover"
+    }
+  }) : React.createElement(Avatar, {
+    name: studio.name,
+    size: 64,
+    tone: "gold"
+  }), React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 8
+    }
+  }, React.createElement("input", {
+    type: "file",
+    accept: "image/*",
+    onChange: onLogoFile,
+    style: {
+      fontSize: 13
+    }
+  }), logoUrl && React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setLogoUrl("")
+  }, "Remover logo"))), React.createElement(Field, {
+    label: "Endereço (opcional)"
+  }, React.createElement("input", {
+    type: "text",
+    value: endereco,
+    onChange: e => setEndereco(e.target.value),
+    placeholder: "Rua, número, bairro, cidade"
+  })), React.createElement("button", {
+    className: "btn btn-primary",
+    onClick: saveProfile,
+    disabled: savingProfile,
+    style: {
+      opacity: savingProfile ? 0.7 : 1
+    }
+  }, savingProfile ? "Salvando..." : "Salvar logo e endereço")), React.createElement("div", {
     className: "card"
   }, React.createElement("p", {
     style: {
@@ -5528,7 +6288,48 @@ function ConfigTab({
     style: {
       fontWeight: 600
     }
-  }, fmtDate(studio.nextBilling)))), React.createElement("div", {
+  }, fmtDate(studio.nextBilling))), React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      fontSize: 13.5,
+      margin: "18px 0 8px"
+    }
+  }, "Histórico de cobranças da assinatura"), studio.payments.length === 0 ? React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-2)"
+    }
+  }, "Nenhuma cobrança registrada ainda.") : React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 6
+    }
+  }, studio.payments.slice().sort((a, b) => b.date.localeCompare(a.date)).map(p => React.createElement("div", {
+    key: p.id,
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: 10,
+      fontSize: 13,
+      padding: "6px 0",
+      borderTop: "1px solid var(--line)"
+    }
+  }, React.createElement("span", {
+    style: {
+      color: "var(--text-1)",
+      flex: 1
+    }
+  }, p.label, React.createElement("br", null), React.createElement("span", {
+    style: {
+      color: "var(--text-2)",
+      fontSize: 12
+    }
+  }, fmtDate(p.date))), React.createElement("span", {
+    style: {
+      fontWeight: 600
+    }
+  }, fmtBRL(p.amount)))))), React.createElement("div", {
     className: "card"
   }, React.createElement("p", {
     style: {
@@ -5622,14 +6423,15 @@ function StudioApp({
           if (t === 3) alert("Não foi possível carregar a agenda. Verifique a internet e recarregue a página antes de marcar qualquer cliente.");else await new Promise(r => setTimeout(r, 800));
         }
       }
-      const [clients, services, payments] = await Promise.all([DB.listClients(studio.id), DB.listServices(studio.id), DB.listPayments(studio.id)]);
+      const [clients, services, payments, clientPayments] = await Promise.all([DB.listClients(studio.id), DB.listServices(studio.id), DB.listPayments(studio.id), DB.listClientPayments(studio.id)]);
       if (!active) return;
       setFullStudio({
         ...studio,
         clients,
         services,
         appointments,
-        payments
+        payments,
+        clientPayments
       });
       setLoadingData(false);
     })();
@@ -5786,8 +6588,9 @@ function StudioApp({
       studio: fullStudio,
       onMenu: () => setMobileOpen(true)
     }),
-    pagamentos: React.createElement(BillingTab, {
+    pagamentos: React.createElement(ClientPaymentsTab, {
       studio: fullStudio,
+      updateStudio: updateStudio,
       onMenu: () => setMobileOpen(true)
     }),
     config: React.createElement(ConfigTab, {
@@ -7011,12 +7814,14 @@ function PublicBookingPage({
   useEffect(() => {
     (async () => {
       setLoading(true);
-      const found = await DB.getStudioBySlug(slug);
-      if (!found) {
+      const bundle = await DB.getStudioWithServices(slug);
+      if (!bundle) {
         setLoading(false);
         return;
       }
-      const [svcs, appts] = await Promise.all([DB.listServices(found.id), DB.listUpcomingForPublic(found.id)]);
+      const found = bundle.studio;
+      const svcs = bundle.services;
+      const appts = await DB.listUpcomingForPublic(found.id);
       setStudio(found);
       setServices(svcs);
       setAppointments(appts);
@@ -7174,7 +7979,17 @@ function PublicBookingPage({
       gap: 12,
       flexWrap: "wrap"
     }
-  }, React.createElement(Avatar, {
+  }, studio.logoUrl ? React.createElement("img", {
+    src: studio.logoUrl,
+    alt: studio.name,
+    style: {
+      width: 46,
+      height: 46,
+      borderRadius: "50%",
+      objectFit: "cover",
+      flexShrink: 0
+    }
+  }) : React.createElement(Avatar, {
     name: studio.name,
     size: 42,
     tone: "gold"
@@ -7194,7 +8009,16 @@ function PublicBookingPage({
       fontSize: 12.5,
       color: "var(--text-2)"
     }
-  }, "Agende seu horário online")), onlyDigits(studio.whatsappNumber).length >= 10 && React.createElement("a", {
+  }, "Agende seu horário online"), studio.endereco && React.createElement("a", {
+    href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(studio.endereco),
+    target: "_blank",
+    rel: "noopener noreferrer",
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-1)",
+      textDecoration: "underline"
+    }
+  }, studio.endereco)), onlyDigits(studio.whatsappNumber).length >= 10 && React.createElement("a", {
     className: "btn btn-ghost btn-sm",
     style: {
       color: "var(--success)"
@@ -7445,9 +8269,9 @@ function PublicBookingPage({
     label: "WhatsApp"
   }, React.createElement("input", {
     type: "tel",
-    placeholder: "11 99999-0000",
+    placeholder: "(11) 99999-0000",
     value: phone,
-    onChange: e => setPhone(e.target.value)
+    onChange: e => setPhone(maskPhone(e.target.value))
   })), React.createElement("div", {
     className: "card",
     style: {
