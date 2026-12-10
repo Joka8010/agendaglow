@@ -269,7 +269,7 @@ export default async function handler(req, res) {
           method: "POST",
           body: JSON.stringify({
             studio_id: studio.id,
-            label: `Assinatura Agenda Glow — Plano ${isAnnual ? "Anual" : "Mensal"} (Kiwify)`,
+            label: `Assinatura Buchiron Agenda — Plano ${isAnnual ? "Anual" : "Mensal"} (Kiwify)`,
             // O valor real da venda vem em Commissions.product_base_price,
             // em CENTAVOS. Dividimos por 100 aqui pq assumimos que sua
             // coluna "amount" guarda em REAIS (ex: 19.90).
