@@ -607,6 +607,7 @@ function buildSlots(h, duration) {
   }
   return out;
 }
+const stableJson = v => JSON.stringify(v, (k, x) => x && typeof x === "object" && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
 const onlyDigits = v => String(v || "").replace(/\D/g, "");
 function formatPhone(v) {
   const d = onlyDigits(v);
@@ -940,6 +941,32 @@ const DB = {
   },
   async getStudioWithServices(slug) {
     try {
+      const rapido = await supabaseClient.from("studios").select("*, services(*), appointments(id,service_id,date,time,end_time,status)").eq("slug", slug).gte("appointments.date", todayISO()).maybeSingle();
+      if (!rapido.error && rapido.data) {
+        const d = rapido.data;
+        const svcs = (d.services || []).map(r => ({
+          id: r.id,
+          name: r.name,
+          duration: r.duration,
+          price: Number(r.price)
+        })).sort((a, b) => a.name.localeCompare(b.name));
+        const appts = (d.appointments || []).map(r => ({
+          id: r.id,
+          serviceId: r.service_id,
+          date: r.date,
+          time: r.time,
+          endTime: r.end_time,
+          status: r.status
+        }));
+        return {
+          studio: mapStudioRow(d, {
+            name: d.name,
+            email: ""
+          }),
+          services: svcs,
+          appointments: appts
+        };
+      }
       const {
         data,
         error
@@ -969,7 +996,7 @@ const DB = {
       services: await DB.listServices(found.id)
     };
   },
-  async listClientPayments(studioId) {
+  async listClientPayments(studioId, strict) {
     try {
       const {
         data,
@@ -989,6 +1016,7 @@ const DB = {
       }));
     } catch (e) {
       console.error(e);
+      if (strict) throw e;
       return [];
     }
   },
@@ -1047,7 +1075,7 @@ const DB = {
       error: e2
     } = await supabaseClient.from("studios").select("horario_funcionamento").eq("id", studioId).limit(1);
     if (e2) throw e2;
-    if (!data || !data[0] || JSON.stringify(data[0].horario_funcionamento) !== JSON.stringify(horario)) throw new Error("O banco não gravou a alteração");
+    if (!data || !data[0] || stableJson(data[0].horario_funcionamento) !== stableJson(horario)) throw new Error("O banco não gravou a alteração");
   },
   async listAllStudios() {
     const {
@@ -1068,11 +1096,12 @@ const DB = {
     } = await supabaseClient.from("studios").delete().eq("id", studioId);
     if (error) throw error;
   },
-  async listClients(studioId) {
+  async listClients(studioId, strict) {
     const {
       data,
       error
     } = await supabaseClient.from("clients").select("*").eq("studio_id", studioId).order("name");
+    if (error && strict) throw error;
     if (error || !data) return [];
     return data.map(r => ({
       id: r.id,
@@ -1137,11 +1166,12 @@ const DB = {
     } = await supabaseClient.from("clients").delete().eq("id", clientId);
     if (error) throw error;
   },
-  async listServices(studioId) {
+  async listServices(studioId, strict) {
     const {
       data,
       error
     } = await supabaseClient.from("services").select("*").eq("studio_id", studioId).order("name");
+    if (error && strict) throw error;
     if (error || !data) return [];
     return data.map(r => ({
       id: r.id,
@@ -1214,6 +1244,21 @@ const DB = {
       endTime: r.end_time,
       reason: r.reason,
       price: r.price
+    }));
+  },
+  async listAppointmentsByDate(studioId, date) {
+    const {
+      data,
+      error
+    } = await supabaseClient.from("appointments").select("id,date,time,end_time,status,group_id").eq("studio_id", studioId).eq("date", date);
+    if (error) throw error;
+    return (data || []).map(r => ({
+      id: r.id,
+      date: r.date,
+      time: r.time,
+      endTime: r.end_time,
+      status: r.status,
+      groupId: r.group_id
     }));
   },
   async listUpcomingForPublic(studioId) {
@@ -1342,13 +1387,14 @@ const DB = {
     if (e2) throw e2;
     if (rows && rows.length > 0) throw new Error("O banco não permitiu apagar (sem permissão)");
   },
-  async listPayments(studioId) {
+  async listPayments(studioId, strict) {
     const {
       data,
       error
     } = await supabaseClient.from("payments").select("*").eq("studio_id", studioId).order("date", {
       ascending: false
     });
+    if (error && strict) throw error;
     if (error || !data) return [];
     return data.map(r => ({
       id: r.id,
@@ -3578,9 +3624,9 @@ function AppointmentModal({
         reason: blockReason
       });
     }
-    updateStudio({
-      ...studio,
-      appointments: [...studio.appointments, {
+    updateStudio(st => ({
+      ...st,
+      appointments: [...st.appointments, {
         id: Date.now().toString(),
         clientId: null,
         serviceId: null,
@@ -3590,7 +3636,7 @@ function AppointmentModal({
         status: "bloqueado",
         reason: blockReason
       }]
-    });
+    }));
     setBlockModal(false);
     setBlockReason("");
     toast("Horário bloqueado!");
@@ -3821,11 +3867,11 @@ function PaymentModal({
           status: "concluido"
         } : a);
       }
-      updateStudio({
-        ...studio,
+      updateStudio(st => ({
+        ...st,
         appointments: appts,
-        clientPayments: [created, ...studio.clientPayments]
-      });
+        clientPayments: [created, ...st.clientPayments]
+      }));
       toast("Pagamento registrado");
       onClose();
     } catch (e) {
@@ -3844,10 +3890,10 @@ function PaymentModal({
     if (!ok) return;
     try {
       await DB.deleteClientPayment(p.id);
-      updateStudio({
-        ...studio,
-        clientPayments: studio.clientPayments.filter(x => x.id !== p.id)
-      });
+      updateStudio(st => ({
+        ...st,
+        clientPayments: st.clientPayments.filter(x => x.id !== p.id)
+      }));
       toast("Pagamento removido", "info");
     } catch (e) {
       console.error(e);
@@ -4022,10 +4068,10 @@ function ClientPaymentsTab({
     if (!ok) return;
     try {
       await DB.deleteClientPayment(p.id);
-      updateStudio({
-        ...studio,
-        clientPayments: studio.clientPayments.filter(x => x.id !== p.id)
-      });
+      updateStudio(st => ({
+        ...st,
+        clientPayments: st.clientPayments.filter(x => x.id !== p.id)
+      }));
       toast("Pagamento removido", "info");
     } catch (e) {
       console.error(e);
@@ -4252,10 +4298,10 @@ function AgendaTab({
         status: "bloqueado",
         reason: blockReason
       });
-      updateStudio({
-        ...studio,
-        appointments: [...studio.appointments, created]
-      });
+      updateStudio(st => ({
+        ...st,
+        appointments: [...st.appointments, created]
+      }));
       setBlockModal(false);
       setBlockReason("");
       toast("Horário bloqueado!");
@@ -4270,7 +4316,21 @@ function AgendaTab({
   const pendingAppts = studio.appointments.filter(a => a.status === "pendente").sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const getClient = id => studio.clients.find(c => c.id === id);
   const getService = id => studio.services.find(s => s.id === id);
-  const [lembrados, setLembrados] = useState({});
+  const [, setLembrados] = useState(0);
+  const lembreteKey = a => `bchLembrete:${studio.id}:${a.date}:${a.groupId || a.id}`;
+  const foiLembrado = a => {
+    try {
+      return localStorage.getItem(lembreteKey(a)) === "1";
+    } catch (e) {
+      return false;
+    }
+  };
+  const marcarLembrado = a => {
+    try {
+      localStorage.setItem(lembreteKey(a), "1");
+    } catch (e) {}
+    setLembrados(n => n + 1);
+  };
   const [payAppt, setPayAppt] = useState(null);
   const paidIds = new Set(studio.clientPayments.map(p => p.appointmentId).filter(Boolean));
   const isPaid = a => paidIds.has(a.id) || a.groupId && studio.appointments.some(x => x.groupId === a.groupId && x.date === a.date && paidIds.has(x.id));
@@ -4298,7 +4358,8 @@ function AgendaTab({
     if (_seen.has(k)) return false;
     _seen.add(k);
     return true;
-  });
+  }).sort((a, b) => (foiLembrado(a) ? 1 : 0) - (foiLembrado(b) ? 1 : 0));
+  const lembretesPendentes = tomorrowAppts.filter(a => !foiLembrado(a)).length;
   const saveAppt = async data => {
     const {
       serviceIds,
@@ -4319,7 +4380,7 @@ function AgendaTab({
     }
     let fresh = studio.appointments;
     try {
-      fresh = await DB.listAppointmentsStrict(studio.id);
+      fresh = await DB.listAppointmentsByDate(studio.id, rest.date);
     } catch (e) {
       console.error(e);
     }
@@ -4373,18 +4434,18 @@ function AgendaTab({
       }
       toast("Agendamento criado");
     }
+    setModalOpen(false);
+    setEditing(null);
     try {
-      const [appts, clients] = await Promise.all([DB.listAppointmentsStrict(studio.id), DB.listClients(studio.id)]);
-      updateStudio({
-        ...studio,
+      const [appts, clients] = await Promise.all([DB.listAppointmentsStrict(studio.id), DB.listClients(studio.id, true)]);
+      updateStudio(st => ({
+        ...st,
         appointments: appts,
-        clients: clients.length ? clients : studio.clients
-      });
+        clients: clients.length ? clients : st.clients
+      }));
     } catch (e) {
       console.error(e);
     }
-    setModalOpen(false);
-    setEditing(null);
   };
   const removeAppt = async id => {
     const alvo = studio.appointments.find(x => x.id === id);
@@ -4398,10 +4459,10 @@ function AgendaTab({
     if (!ok) return;
     try {
       await DB.deleteAppointment(id);
-      updateStudio({
-        ...studio,
-        appointments: studio.appointments.filter(a => a.id !== id)
-      });
+      updateStudio(st => ({
+        ...st,
+        appointments: st.appointments.filter(a => a.id !== id)
+      }));
       toast("Agendamento apagado", "info");
     } catch (e) {
       console.error(e);
@@ -4413,18 +4474,39 @@ function AgendaTab({
       await DB.updateAppointment(id, {
         status: "confirmado"
       });
-      updateStudio({
-        ...studio,
-        appointments: studio.appointments.map(a => a.id === id ? {
+      updateStudio(st => ({
+        ...st,
+        appointments: st.appointments.map(a => a.id === id ? {
           ...a,
           status: "confirmado"
         } : a)
-      });
+      }));
       toast("Agendamento confirmado");
+      return true;
     } catch (e) {
       console.error(e);
       toast("Não foi possível confirmar: " + (e.message || "tente novamente"), "error");
+      return false;
     }
+  };
+  const acceptAndOffer = async a => {
+    const client = getClient(a.clientId);
+    const ok = await approveAppt(a.id);
+    if (!ok || !client?.phone) return;
+    const primeiro = (client.name || "").split(" ")[0] || "a cliente";
+    const enviar = await confirmDialog({
+      title: "Agendamento aceito",
+      body: `Quer avisar ${primeiro} pelo WhatsApp agora? Vai abrir o WhatsApp com a mensagem de confirmação pronta; você só aperta enviar.`,
+      confirmLabel: "Abrir WhatsApp",
+      cancelLabel: "Agora não"
+    });
+    if (enviar) window.open(buildWhatsappLink(client.phone, fillMessage(studio.msgConfirmacao || DEFAULT_MSG_CONFIRMACAO, {
+      nome: (client.name || "").split(" ")[0],
+      servico: serviceNamesFor(a) || getService(a.serviceId)?.name || "",
+      data: fmtDate(a.date),
+      hora: a.time,
+      studio: studio.name
+    })), "_blank");
   };
   const rejectAppt = async id => {
     const alvo = studio.appointments.find(x => x.id === id);
@@ -4440,13 +4522,13 @@ function AgendaTab({
       await DB.updateAppointment(id, {
         status: "cancelado"
       });
-      updateStudio({
-        ...studio,
-        appointments: studio.appointments.map(a => a.id === id ? {
+      updateStudio(st => ({
+        ...st,
+        appointments: st.appointments.map(a => a.id === id ? {
           ...a,
           status: "cancelado"
         } : a)
-      });
+      }));
       toast("Agendamento recusado", "info");
     } catch (e) {
       console.error(e);
@@ -4537,16 +4619,7 @@ function AgendaTab({
       }
     }, service?.name, " · ", fmtDate(a.date), " às ", a.time)), React.createElement("button", {
       className: "btn btn-primary btn-sm",
-      onClick: () => {
-        approveAppt(a.id);
-        if (client?.phone) window.open(buildWhatsappLink(client.phone, fillMessage(studio.msgConfirmacao || DEFAULT_MSG_CONFIRMACAO, {
-          nome: (client?.name || "").split(" ")[0],
-          servico: service?.name || "",
-          data: fmtDate(a.date),
-          hora: a.time,
-          studio: studio.name
-        })), "_blank");
-      }
+      onClick: () => acceptAndOffer(a)
     }, "Aceitar"), React.createElement("button", {
       className: "btn btn-ghost btn-sm",
       style: {
@@ -4578,7 +4651,7 @@ function AgendaTab({
   }, React.createElement(Icon, {
     name: "whatsapp",
     size: 16
-  })), "Lembretes de amanhã (", tomorrowAppts.length, ")"), React.createElement("p", {
+  })), "Lembretes de amanhã (", lembretesPendentes === 0 ? "todos enviados" : lembretesPendentes + " para enviar", ")"), React.createElement("p", {
     style: {
       fontSize: 12.5,
       color: "var(--text-2)",
@@ -4594,6 +4667,7 @@ function AgendaTab({
     const client = getClient(a.clientId);
     const link = reminderFor(a);
     const key = a.groupId || a.id;
+    const enviado = foiLembrado(a);
     return React.createElement("div", {
       key: key,
       style: {
@@ -4621,15 +4695,12 @@ function AgendaTab({
         color: "var(--text-2)"
       }
     }, a.time, " · ", serviceNamesFor(a))), link ? React.createElement("a", {
-      className: "btn btn-primary btn-sm",
+      className: enviado ? "btn btn-ghost btn-sm" : "btn btn-primary btn-sm",
       href: link,
       target: "_blank",
       rel: "noopener noreferrer",
-      onClick: () => setLembrados(p => ({
-        ...p,
-        [key]: true
-      }))
-    }, lembrados[key] ? "Aberto ✓ (abrir de novo)" : "Lembrar no WhatsApp") : React.createElement("span", {
+      onClick: () => marcarLembrado(a)
+    }, enviado ? "Enviado ✓ (enviar de novo)" : "Lembrar no WhatsApp") : React.createElement("span", {
       style: {
         fontSize: 12.5,
         color: "var(--text-2)"
@@ -4750,10 +4821,10 @@ function AgendaTab({
         if (!ok) return;
         try {
           await DB.deleteAppointment(a.id);
-          updateStudio({
-            ...studio,
-            appointments: studio.appointments.filter(x => x.id !== a.id)
-          });
+          updateStudio(st => ({
+            ...st,
+            appointments: st.appointments.filter(x => x.id !== a.id)
+          }));
           toast("Bloqueio removido");
         } catch (e) {
           console.error(e);
@@ -4804,9 +4875,11 @@ function AgendaTab({
         fontSize: 13,
         color: "var(--text-2)"
       }
-    }, service?.name, " · ", fmtBRL(a.price != null ? a.price : service?.price || 0))), isPaid(a) && React.createElement("span", {
+    }, service?.name || "Serviço não encontrado", " · ", fmtBRL(a.price != null ? a.price : service?.price || 0))), isPaid(a) && React.createElement("span", {
       className: "badge badge-success"
-    }, "Pago"), React.createElement(StatusBadge, {
+    }, "Pago"), a.date === tomorrowISO && (a.status === "confirmado" || a.status === "pendente") && foiLembrado(a) && React.createElement("span", {
+      className: "badge badge-success"
+    }, "Lembrete enviado"), React.createElement(StatusBadge, {
       status: a.status
     }), React.createElement("div", {
       style: {
@@ -4834,8 +4907,11 @@ function AgendaTab({
       href: reminderFor(a),
       target: "_blank",
       rel: "noopener noreferrer",
+      onClick: () => {
+        if (a.date === tomorrowISO && (a.status === "confirmado" || a.status === "pendente")) marcarLembrado(a);
+      },
       "aria-label": "Lembrar pelo WhatsApp",
-      title: hasCombo(a) ? "Lembrar pelo WhatsApp (a mensagem inclui todos os serviços deste horário)" : "Lembrar pelo WhatsApp"
+      title: (a.date === tomorrowISO && foiLembrado(a) ? "Lembrete já enviado. " : "") + hasCombo(a) ? "Lembrar pelo WhatsApp (a mensagem inclui todos os serviços deste horário)" : "Lembrar pelo WhatsApp"
     }, React.createElement(Icon, {
       name: "whatsapp",
       size: 15
@@ -5073,20 +5149,20 @@ function ClientsTab({
     }
     if (editing) {
       await DB.updateClient(editing.id, data);
-      updateStudio({
-        ...studio,
-        clients: studio.clients.map(c => c.id === editing.id ? {
+      updateStudio(st => ({
+        ...st,
+        clients: st.clients.map(c => c.id === editing.id ? {
           ...c,
           ...data
         } : c)
-      });
+      }));
       toast("Cliente atualizado");
     } else {
       const created = await DB.createClient(studio.id, data);
-      updateStudio({
-        ...studio,
-        clients: [...studio.clients, created]
-      });
+      updateStudio(st => ({
+        ...st,
+        clients: [...st.clients, created]
+      }));
       toast("Cliente cadastrado");
     }
     setModalOpen(false);
@@ -5103,10 +5179,10 @@ function ClientsTab({
     if (!ok) return;
     try {
       await DB.deleteClient(id);
-      updateStudio({
-        ...studio,
-        clients: studio.clients.filter(c => c.id !== id)
-      });
+      updateStudio(st => ({
+        ...st,
+        clients: st.clients.filter(c => c.id !== id)
+      }));
       toast("Cliente removido", "info");
     } catch (e) {
       console.error(e);
@@ -5283,20 +5359,20 @@ function ServicesTab({
   const save = async data => {
     if (editing) {
       await DB.updateService(editing.id, data);
-      updateStudio({
-        ...studio,
-        services: studio.services.map(s => s.id === editing.id ? {
+      updateStudio(st => ({
+        ...st,
+        services: st.services.map(s => s.id === editing.id ? {
           ...s,
           ...data
         } : s)
-      });
+      }));
       toast("Serviço atualizado");
     } else {
       const created = await DB.createService(studio.id, data);
-      updateStudio({
-        ...studio,
-        services: [...studio.services, created]
-      });
+      updateStudio(st => ({
+        ...st,
+        services: [...st.services, created]
+      }));
       toast("Serviço cadastrado");
     }
     setModalOpen(false);
@@ -5313,10 +5389,10 @@ function ServicesTab({
     if (!ok) return;
     try {
       await DB.deleteService(id);
-      updateStudio({
-        ...studio,
-        services: studio.services.filter(s => s.id !== id)
-      });
+      updateStudio(st => ({
+        ...st,
+        services: st.services.filter(s => s.id !== id)
+      }));
       toast("Serviço excluído", "info");
     } catch (e) {
       console.error(e);
@@ -5629,11 +5705,11 @@ function ConfigTab({
         msgConfirmacao: msgConf.trim(),
         msgLembrete: msgLemb.trim()
       });
-      updateStudio({
-        ...studio,
+      updateStudio(st => ({
+        ...st,
         msgConfirmacao: msgConf.trim(),
         msgLembrete: msgLemb.trim()
-      });
+      }));
       toast("Mensagens salvas");
     } catch (e) {
       console.error(e);
@@ -5651,10 +5727,10 @@ function ConfigTab({
     try {
       const value = nextOpen ? "" : nextYM;
       await DB.saveAgendaLiberada(studio.id, value);
-      updateStudio({
-        ...studio,
+      updateStudio(st => ({
+        ...st,
         agendaLiberadaAte: value
-      });
+      }));
       toast(nextOpen ? `${nextMonthName} fechado para novos agendamentos` : `${nextMonthName} liberado! As clientes já podem agendar.`);
     } catch (e) {
       console.error(e);
@@ -5693,11 +5769,11 @@ function ConfigTab({
         endereco: endereco.trim(),
         logoUrl
       });
-      updateStudio({
-        ...studio,
+      updateStudio(st => ({
+        ...st,
         endereco: endereco.trim(),
         logoUrl
-      });
+      }));
       toast("Perfil da página de agendamento salvo");
     } catch (e) {
       console.error(e);
@@ -5727,10 +5803,10 @@ function ConfigTab({
     setSavingHor(true);
     try {
       await DB.saveHorario(studio.id, hor);
-      updateStudio({
-        ...studio,
+      updateStudio(st => ({
+        ...st,
         horario: hor
-      });
+      }));
       toast("Horário de funcionamento salvo");
     } catch (e) {
       console.error(e);
@@ -5790,11 +5866,11 @@ function ConfigTab({
       name,
       whatsappNumber: whatsapp
     });
-    updateStudio({
-      ...studio,
+    updateStudio(st => ({
+      ...st,
       name,
       whatsappNumber: whatsapp
-    });
+    }));
     setSaving(false);
     toast("Configurações salvas");
   };
@@ -6409,6 +6485,12 @@ function StudioApp({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
   const [fullStudio, setFullStudio] = useState(studio);
+  const latest = useRef(studio);
+  const mutSeq = useRef(0);
+  const commit = n => {
+    latest.current = n;
+    setFullStudio(n);
+  };
   useEffect(() => {
     let active = true;
     (async () => {
@@ -6423,9 +6505,23 @@ function StudioApp({
           if (t === 3) alert("Não foi possível carregar a agenda. Verifique a internet e recarregue a página antes de marcar qualquer cliente.");else await new Promise(r => setTimeout(r, 800));
         }
       }
-      const [clients, services, payments, clientPayments] = await Promise.all([DB.listClients(studio.id), DB.listServices(studio.id), DB.listPayments(studio.id), DB.listClientPayments(studio.id)]);
+      let falhou = false;
+      const L = async fn => {
+        for (let t = 0; t < 4; t++) {
+          try {
+            return await fn();
+          } catch (e) {
+            console.error(e);
+            if (t < 3) await new Promise(r => setTimeout(r, 800));
+          }
+        }
+        falhou = true;
+        return [];
+      };
+      const [clients, services, payments, clientPayments] = await Promise.all([L(() => DB.listClients(studio.id, true)), L(() => DB.listServices(studio.id, true)), L(() => DB.listPayments(studio.id, true)), L(() => DB.listClientPayments(studio.id, true))]);
       if (!active) return;
-      setFullStudio({
+      if (falhou) alert("Alguns dados (clientes, serviços ou pagamentos) não carregaram. Eles NÃO foram apagados: recarregue a página (Ctrl+F5) antes de mexer.");
+      commit({
         ...studio,
         clients,
         services,
@@ -6440,21 +6536,31 @@ function StudioApp({
     };
   }, [studio.id]);
   const updateStudio = next => {
-    setFullStudio(next);
-    setStudio(next);
+    const v = typeof next === "function" ? next(latest.current) : next;
+    mutSeq.current++;
+    commit(v);
+    setStudio(v);
   };
   useEffect(() => {
     if (loadingData) return;
     let stop = false;
     const refresh = async () => {
+      const seq = mutSeq.current;
       try {
-        const [appts, clients, services] = await Promise.all([DB.listAppointmentsStrict(studio.id), DB.listClients(studio.id), DB.listServices(studio.id)]);
-        if (!stop) setFullStudio(prev => ({
+        const {
+          data: sess
+        } = await supabaseClient.auth.getSession();
+        if (!sess || !sess.session) return;
+        const [appts, clients, services] = await Promise.all([DB.listAppointmentsStrict(studio.id), DB.listClients(studio.id, true), DB.listServices(studio.id, true)]);
+        if (stop || mutSeq.current !== seq) return;
+        const prev = latest.current;
+        if (appts.length === 0 && prev.appointments.length > 0) return;
+        commit({
           ...prev,
           appointments: appts,
           clients: clients.length || !prev.clients.length ? clients : prev.clients,
           services: services.length || !prev.services.length ? services : prev.services
-        }));
+        });
       } catch (e) {
         console.error(e);
       }
@@ -7821,7 +7927,7 @@ function PublicBookingPage({
       }
       const found = bundle.studio;
       const svcs = bundle.services;
-      const appts = await DB.listUpcomingForPublic(found.id);
+      const appts = bundle.appointments || (await DB.listUpcomingForPublic(found.id));
       setStudio(found);
       setServices(svcs);
       setAppointments(appts);
@@ -7890,8 +7996,29 @@ function PublicBookingPage({
     setSubmitting(true);
     try {
       const existente = await DB.findClientByPhone(studio.id, phone);
-      const client = existente || (await DB.createClient(studio.id, {
-        name,
+      const normNome = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
+      const mesmoNome = (a, b) => {
+        const x = normNome(a),
+          y = normNome(b);
+        if (!x || !y || x === y) return true;
+        return x.split(" ")[0] === y.split(" ")[0] && (x.includes(y) || y.includes(x));
+      };
+      let client = existente;
+      if (existente && !mesmoNome(existente.name, name)) {
+        const usarDigitado = await confirmDialog({
+          title: "Esse WhatsApp já tem cadastro",
+          body: `Esse número já está cadastrado no studio com outro nome. Quer registrar o agendamento no nome que você digitou (${name.trim()})?`,
+          confirmLabel: "Sim, usar " + name.trim().split(" ")[0],
+          cancelLabel: "Voltar e corrigir"
+        });
+        if (!usarDigitado) {
+          setSubmitting(false);
+          return;
+        }
+        client = null;
+      }
+      client = client || (await DB.createClient(studio.id, {
+        name: name.trim(),
         phone
       }));
       const endMin = timeToMin(time) + selectedDuration;
