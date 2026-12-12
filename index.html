@@ -727,7 +727,7 @@ function buildWhatsappLink(phone, message) {
   message = stripEmoji(message);
   const digits = onlyDigits(phone);
   const withCountry = digits.length > 11 && digits.startsWith("55") ? digits : `55${digits}`;
-  return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
+  return `https://api.whatsapp.com/send/?phone=${withCountry}&text=${encodeURIComponent(message)}&type=phone_number&app_absent=0`;
 }
 const SUPPORT_WHATSAPP_LINK = buildWhatsappLink("5565981728010", "Oi! Vi a Buchiron Agenda e tenho uma dúvida.");
 function SupportWhatsappLink({
@@ -1157,6 +1157,28 @@ const DB = {
       }).limit(20);
       if (error || !data) return [];
       return data.map(r => ({
+        id: r.id,
+        name: r.name,
+        phone: r.phone || ""
+      }));
+    } catch (e) {
+      return [];
+    }
+  },
+  async findClientsByName(studioId, name) {
+    const norm = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
+    const alvo = norm(name);
+    const primeiro = alvo.split(" ")[0];
+    if (!primeiro) return [];
+    try {
+      const {
+        data,
+        error
+      } = await supabaseClient.from("clients").select("id,name,phone").eq("studio_id", studioId).order("created_at", {
+        ascending: true
+      }).limit(2000);
+      if (error || !data) return [];
+      return data.filter(r => norm(r.name) === alvo).map(r => ({
         id: r.id,
         name: r.name,
         phone: r.phone || ""
@@ -8134,6 +8156,8 @@ function PublicBookingPage({
           setSubmitting(false);
           return;
         }
+        const porNome = await DB.findClientsByName(studio.id, name);
+        if (porNome.length > 0) client = porNome[0];
       }
       client = client || (await DB.createClient(studio.id, {
         name: name.trim(),
