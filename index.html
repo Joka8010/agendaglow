@@ -729,6 +729,49 @@ const matchClient = (c, q) => {
 };
 const fmtDM = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "";
 const diffDays = (a, b) => Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
+const AUTO_PAGO_ATE = "2026-12-01";
+const autoPagoAplica = (studio, date) => date < AUTO_PAGO_ATE && (studio.createdAt || "9999") < AUTO_PAGO_ATE;
+const dataCompetencia = (p, apptById) => {
+  const ap = p.appointmentId ? apptById.get(p.appointmentId) : null;
+  return ap ? ap.date : p.paidAt;
+};
+function financeiroDoPeriodo(studio, start, end) {
+  const appts = studio.appointments || [];
+  const apptById = new Map(appts.map(a => [a.id, a]));
+  const pays = studio.clientPayments || [];
+  const grupos = agruparAtendimentos(appts.filter(a => a.date >= start && a.date <= end && (a.status === "concluido" || a.status === "confirmado" || a.status === "pendente")));
+  const incluidos = new Set();
+  const porAppt = {};
+  pays.forEach(p => {
+    if (p.appointmentId) porAppt[p.appointmentId] = (porAppt[p.appointmentId] || 0) + p.amount;
+  });
+  let pago = 0,
+    falta = 0,
+    pagoAuto = 0;
+  grupos.forEach(g => {
+    g.forEach(r => incluidos.add(r.id));
+    const V = valorDoAtendimento(g, studio.services);
+    let P = g.reduce((sum, r) => sum + (porAppt[r.id] || 0), 0);
+    if (g[0].status === "concluido" && autoPagoAplica(studio, g[0].date) && P < V) {
+      pagoAuto += V - P;
+      P = V;
+    }
+    pago += P;
+    falta += Math.max(0, V - P);
+  });
+  pays.forEach(p => {
+    const ap = p.appointmentId ? apptById.get(p.appointmentId) : null;
+    if (ap) {
+      if (!incluidos.has(ap.id) && ap.date >= start && ap.date <= end) pago += p.amount;
+    } else if (p.paidAt >= start && p.paidAt <= end) pago += p.amount;
+  });
+  return {
+    pago,
+    falta,
+    total: pago + falta,
+    pagoAuto
+  };
+}
 const PAY_METHODS = [{
   id: "pix",
   label: "Pix"
@@ -4292,7 +4335,9 @@ function ClientPaymentsTab({
   const [view, setView] = useState("data");
   const [modalOpen, setModalOpen] = useState(false);
   const clientName = id => studio.clients.find(c => c.id === id)?.name || "Cliente";
-  const list = studio.clientPayments.filter(p => p.paidAt >= startDate && p.paidAt <= endDate && (!clientFilter || p.clientId === clientFilter));
+  const apptById = new Map(studio.appointments.map(a => [a.id, a]));
+  const compDate = p => dataCompetencia(p, apptById);
+  const list = studio.clientPayments.filter(p => compDate(p) >= startDate && compDate(p) <= endDate && (!clientFilter || p.clientId === clientFilter));
   const total = list.reduce((sum, p) => sum + p.amount, 0);
   const byMethod = PAY_METHODS.map(m => ({
     ...m,
@@ -4443,7 +4488,14 @@ function ClientPaymentsTab({
       background: view === v.id ? "rgba(199,125,255,0.12)" : "var(--bg-2)",
       color: "var(--text-1)"
     }
-  }, v.label))), list.length === 0 ? React.createElement(EmptyState, {
+  }, v.label))), React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      margin: "-8px 0 14px",
+      lineHeight: 1.6
+    }
+  }, "Cada pagamento aparece no dia do atendimento. ", startDate < AUTO_PAGO_ATE && (studio.createdAt || "9999") < AUTO_PAGO_ATE ? "Atendimentos concluídos antes de dezembro/2026 contam como pagos automaticamente no Faturamento e no Relatório; esta lista mostra só os pagamentos que você registrou." : ""), list.length === 0 ? React.createElement(EmptyState, {
     icon: "money",
     title: "Nenhum pagamento neste período",
     body: "Registre o que as clientes pagaram pelo botão acima ou pelo ícone de dinheiro em cada agendamento da agenda."
@@ -4459,13 +4511,19 @@ function ClientPaymentsTab({
     style: {
       textAlign: "right"
     }
-  }, "Valor"), React.createElement("th", null))), React.createElement("tbody", null, list.slice().sort((a, b) => b.paidAt.localeCompare(a.paidAt)).map(p => React.createElement("tr", {
+  }, "Valor"), React.createElement("th", null))), React.createElement("tbody", null, list.slice().sort((a, b) => compDate(b).localeCompare(compDate(a))).map(p => React.createElement("tr", {
     key: p.id
   }, React.createElement("td", {
     style: {
       color: "var(--text-2)"
     }
-  }, fmtDate(p.paidAt)), React.createElement("td", null, clientName(p.clientId)), React.createElement("td", null, PAY_METHODS.find(m => m.id === p.method)?.label || p.method), React.createElement("td", {
+  }, fmtDate(compDate(p)), compDate(p) !== p.paidAt && React.createElement("span", {
+    style: {
+      display: "block",
+      fontSize: 11.5,
+      opacity: 0.8
+    }
+  }, "pago em ", fmtDate(p.paidAt))), React.createElement("td", null, clientName(p.clientId)), React.createElement("td", null, PAY_METHODS.find(m => m.id === p.method)?.label || p.method), React.createElement("td", {
     style: {
       color: "var(--text-2)"
     }
@@ -4684,7 +4742,7 @@ function AgendaTab({
   });
   const [payAppt, setPayAppt] = useState(null);
   const paidIds = new Set(studio.clientPayments.map(p => p.appointmentId).filter(Boolean));
-  const isPaid = a => paidIds.has(a.id) || a.groupId && studio.appointments.some(x => x.groupId === a.groupId && x.date === a.date && paidIds.has(x.id));
+  const isPaid = a => paidIds.has(a.id) || a.groupId && studio.appointments.some(x => x.groupId === a.groupId && x.date === a.date && paidIds.has(x.id)) || a.status === "concluido" && autoPagoAplica(studio, a.date);
   const hasCombo = a => !!a.groupId && studio.appointments.filter(x => x.groupId === a.groupId && x.date === a.date).length > 1;
   const serviceNamesFor = a => {
     const rows = a.groupId ? studio.appointments.filter(x => x.groupId === a.groupId && x.date === a.date) : [a];
@@ -6432,7 +6490,7 @@ function PaymentsTab({
   const doneTotal = doneAppts.reduce((s, a) => s + valueOf(a), 0);
   const forecastTotal = forecastAppts.reduce((s, a) => s + valueOf(a), 0);
   const uniqueClients = new Set(doneAppts.map(a => a.clientId).filter(Boolean)).size;
-  const receivedTotal = (studio.clientPayments || []).filter(p => p.paidAt >= startDate && p.paidAt <= endDate).reduce((sum, p) => sum + p.amount, 0);
+  const fin = financeiroDoPeriodo(studio, startDate, endDate);
   return React.createElement("div", null, React.createElement(TopBar, {
     title: "Faturamento",
     onMenu: onMenu
@@ -6487,17 +6545,99 @@ function PaymentsTab({
       fontSize: 14
     }
   }))), React.createElement("div", {
+    className: "card",
+    style: {
+      marginBottom: 18,
+      padding: 22,
+      border: "1px solid rgba(199,125,255,0.35)",
+      background: "linear-gradient(135deg, rgba(199,125,255,0.10), rgba(199,125,255,0.02))"
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-2)",
+      marginBottom: 14
+    }
+  }, "Total do período · ", fmtDate(startDate), " a ", fmtDate(endDate), " ", React.createElement("span", {
+    style: {
+      opacity: 0.8
+    }
+  }, "(atendimentos feitos e marcados)")), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 24,
+      flexWrap: "wrap",
+      alignItems: "flex-end"
+    }
+  }, React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 150
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--success)",
+      fontWeight: 600,
+      marginBottom: 4
+    }
+  }, "✓ Já entrou (pago)"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 30,
+      fontWeight: 500,
+      color: "var(--success)"
+    }
+  }, fmtBRL(fin.pago))), React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 150
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--gold)",
+      fontWeight: 600,
+      marginBottom: 4
+    }
+  }, "⏳ Falta receber"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 30,
+      fontWeight: 500,
+      color: "var(--gold)"
+    }
+  }, fmtBRL(fin.falta))), React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 150
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-1)",
+      fontWeight: 600,
+      marginBottom: 4
+    }
+  }, "Σ Total do período"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 34,
+      fontWeight: 600
+    }
+  }, fmtBRL(fin.total)))), fin.pagoAuto > 0 && React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      marginTop: 14
+    }
+  }, "Já entrou inclui ", fmtBRL(fin.pagoAuto), " de atendimentos concluídos antes de dezembro/2026, contados como pagos automaticamente.")), React.createElement("div", {
     style: {
       display: "flex",
       gap: 14,
       flexWrap: "wrap"
     }
   }, React.createElement(StatCard, {
-    icon: "money",
-    label: "Recebido (pagamentos registrados)",
-    value: fmtBRL(receivedTotal),
-    tone: "success"
-  }), React.createElement(StatCard, {
     icon: "chart",
     label: `Atendimentos concluídos (${doneAppts.length})`,
     value: fmtBRL(doneTotal),
@@ -6530,7 +6670,7 @@ function ReportTab({
     return `${MONTH_NAMES[m - 1]} de ${y}`;
   };
   const calc = x => {
-    const recebido = (studio.clientPayments || []).filter(p => (p.paidAt || "").slice(0, 7) === x).reduce((sum, p) => sum + p.amount, 0);
+    const recebido = financeiroDoPeriodo(studio, x + "-01", lastDayOfMonthISO(x + "-01")).pago;
     const grupos = agruparAtendimentos(studio.appointments.filter(a => a.date.slice(0, 7) === x && a.status !== "bloqueado"));
     let concluidos = 0,
       cancelados = 0,
@@ -6640,7 +6780,7 @@ function ReportTab({
   }, React.createElement(Icon, {
     name: "money",
     size: 16
-  })), "Faturamento do mês (pagamentos recebidos)"), React.createElement("p", {
+  })), "Faturamento do mês (pago)"), React.createElement("p", {
     className: "serif",
     style: {
       fontSize: 30,
@@ -6743,7 +6883,7 @@ function ReportTab({
       marginTop: 14,
       lineHeight: 1.6
     }
-  }, "Faturamento = pagamentos que você registrou na agenda no mês. Ticket médio = valor dos atendimentos concluídos ÷ quantidade de atendimentos concluídos. Faltas são os agendamentos marcados como \"Faltou\"."));
+  }, "Faturamento = pagamentos dos atendimentos do mês (conta no mês do atendimento, não no dia em que foi marcado como pago). Atendimentos concluídos antes de dezembro/2026 contam como pagos automaticamente; de dezembro/2026 em diante só conta o que você marcar como pago. Ticket médio = valor dos atendimentos concluídos ÷ quantidade de atendimentos concluídos. Faltas são os agendamentos marcados como \"Faltou\"."));
 }
 function ConfigTab({
   studio,
