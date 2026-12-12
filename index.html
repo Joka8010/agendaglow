@@ -166,6 +166,8 @@ if ('serviceWorker' in navigator) {
     transition: border-color .15s ease, box-shadow .15s ease;
   }
   input::placeholder, textarea::placeholder{ color:var(--text-2); }
+  /* iPhone/Safari dá zoom sozinho em campos com fonte menor que 16px. Vale para TODOS os campos, inclusive os com tamanho definido na própria tela. */
+  input, select, textarea{ font-size:16px !important; }
   input:focus, select:focus, textarea:focus{
     border-color: var(--lilac-deep);
     box-shadow: 0 0 0 3px rgba(157,78,221,0.18);
@@ -3774,7 +3776,8 @@ function MonthCalendar({
 function ClientPicker({
   clients,
   value,
-  onChange
+  onChange,
+  placeholder
 }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
@@ -3801,7 +3804,7 @@ function ClientPicker({
   })), React.createElement("input", {
     type: "text",
     autoComplete: "off",
-    placeholder: "Buscar cliente por nome ou telefone...",
+    placeholder: placeholder || "Buscar cliente por nome ou telefone...",
     value: open ? q : label,
     onFocus: () => {
       setOpen(true);
@@ -3883,7 +3886,7 @@ function AppointmentModal({
   editing,
   initialDate
 }) {
-  const [clientId, setClientId] = useState(editing?.clientId || studio.clients[0]?.id || "");
+  const [clientId, setClientId] = useState(editing?.clientId || "");
   const [serviceIds, setServiceIds] = useState(editing ? [editing.serviceId] : studio.services[0] ? [studio.services[0].id] : []);
   const toggleService = id => setServiceIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   const [date, setDate] = useState(editing?.date || initialDate || todayISO());
@@ -3957,7 +3960,8 @@ function AppointmentModal({
   }, React.createElement(ClientPicker, {
     clients: studio.clients,
     value: clientId,
-    onChange: setClientId
+    onChange: setClientId,
+    placeholder: "Selecione a cliente (digite o nome ou telefone)"
   })), React.createElement(Field, {
     label: "Serviço (pode marcar mais de um)"
   }, React.createElement("div", {
@@ -9470,12 +9474,14 @@ function PublicBookingPage({
       borderRadius: 12,
       textAlign: "left",
       border: serviceId === s.id ? "2px solid var(--lilac)" : "1px solid var(--line-strong)",
-      background: serviceId === s.id ? "rgba(199,125,255,0.06)" : "var(--bg-1)"
+      background: serviceId === s.id ? "rgba(199,125,255,0.06)" : "var(--bg-1)",
+      color: "var(--text-0)"
     }
   }, React.createElement("div", null, React.createElement("p", {
     style: {
       fontWeight: 500,
-      fontSize: 14.5
+      fontSize: 14.5,
+      color: "var(--text-0)"
     }
   }, s.name), React.createElement("p", {
     style: {
