@@ -737,41 +737,115 @@ const dataCompetencia = (p, apptById) => {
   const ap = p.appointmentId ? apptById.get(p.appointmentId) : null;
   return ap ? ap.date : p.paidAt;
 };
-function financeiroDoPeriodo(studio, start, end) {
+const round2 = x => Math.round((Number(x) || 0) * 100) / 100;
+function shiftMonthIso(iso, n) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const last = new Date(y, m - 1 + n + 1, 0).getDate();
+  const t = new Date(y, m - 1 + n, Math.min(d, last));
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+}
+function resumoPeriodo(studio, start, end) {
   const appts = studio.appointments || [];
   const apptById = new Map(appts.map(a => [a.id, a]));
   const pays = studio.clientPayments || [];
-  const grupos = agruparAtendimentos(appts.filter(a => a.date >= start && a.date <= end && (a.status === "concluido" || a.status === "confirmado" || a.status === "pendente")));
-  const incluidos = new Set();
   const porAppt = {};
   pays.forEach(p => {
     if (p.appointmentId) porAppt[p.appointmentId] = (porAppt[p.appointmentId] || 0) + p.amount;
   });
-  let pago = 0,
-    falta = 0,
-    pagoAuto = 0;
-  grupos.forEach(g => {
-    g.forEach(r => incluidos.add(r.id));
-    const V = valorDoAtendimento(g, studio.services);
-    let P = g.reduce((sum, r) => sum + (porAppt[r.id] || 0), 0);
-    if (g[0].status === "concluido" && autoPagoAplica(studio, g[0].date) && P < V) {
-      pagoAuto += V - P;
+  const incl = new Set();
+  const r = {
+    concl: {
+      qtd: 0,
+      valor: 0,
+      pago: 0,
+      falta: 0,
+      gratis: 0
+    },
+    prev: {
+      qtd: 0,
+      valor: 0,
+      pago: 0,
+      falta: 0
+    },
+    canc: 0,
+    faltas: 0,
+    extras: 0,
+    pagoAuto: 0,
+    ticketQtd: 0,
+    ticketValor: 0
+  };
+  const servicos = {};
+  agruparAtendimentos(appts.filter(a => a.date >= start && a.date <= end && a.status !== "bloqueado")).forEach(g => {
+    const st = g[0].status;
+    if (st === "cancelado") {
+      r.canc++;
+      return;
+    }
+    if (st === "faltou") {
+      r.faltas++;
+      return;
+    }
+    if (st !== "concluido" && st !== "confirmado" && st !== "pendente") return;
+    g.forEach(x => incl.add(x.id));
+    const V = round2(valorDoAtendimento(g, studio.services));
+    let P = round2(g.reduce((sum, x) => sum + (porAppt[x.id] || 0), 0));
+    if (st === "concluido" && autoPagoAplica(studio, g[0].date) && P < V) {
+      r.pagoAuto += V - P;
       P = V;
     }
-    pago += P;
-    falta += Math.max(0, V - P);
+    const pg = Math.min(V, P);
+    r.extras += Math.max(0, P - V);
+    const bk = st === "concluido" ? r.concl : r.prev;
+    bk.qtd++;
+    bk.valor += V;
+    bk.pago += pg;
+    bk.falta += V - pg;
+    if (st === "concluido") {
+      if (V === 0) r.concl.gratis++;else {
+        r.ticketQtd++;
+        r.ticketValor += V;
+      }
+      const bases = g.map(x => studio.services.find(sv => sv.id === x.serviceId)?.price || 0);
+      const baseTot = bases.reduce((u, v) => u + v, 0);
+      const comPreco = g.find(x => x.price != null);
+      g.forEach((x, i) => {
+        const sv = studio.services.find(v => v.id === x.serviceId);
+        const nome = sv ? sv.name : "Serviço removido";
+        let val;
+        if (g.length === 1) val = V;else if (comPreco) val = baseTot > 0 ? V * bases[i] / baseTot : V / g.length;else val = bases[i];
+        if (!servicos[nome]) servicos[nome] = {
+          nome,
+          qtd: 0,
+          valor: 0
+        };
+        servicos[nome].qtd += 1;
+        servicos[nome].valor += val;
+      });
+    }
   });
   pays.forEach(p => {
     const ap = p.appointmentId ? apptById.get(p.appointmentId) : null;
     if (ap) {
-      if (!incluidos.has(ap.id) && ap.date >= start && ap.date <= end) pago += p.amount;
-    } else if (p.paidAt >= start && p.paidAt <= end) pago += p.amount;
+      if (!incl.has(ap.id) && ap.date >= start && ap.date <= end) r.extras += p.amount;
+    } else if (p.paidAt >= start && p.paidAt <= end) r.extras += p.amount;
   });
+  r.pago = round2(r.concl.pago + r.prev.pago + r.extras);
+  r.falta = round2(r.concl.falta + r.prev.falta);
+  r.total = round2(r.pago + r.falta);
+  r.ticket = r.ticketQtd ? r.ticketValor / r.ticketQtd : 0;
+  r.servicos = Object.values(servicos).map(x => ({
+    ...x,
+    valor: round2(x.valor)
+  })).sort((p, q) => q.valor - p.valor || q.qtd - p.qtd);
+  return r;
+}
+function financeiroDoPeriodo(studio, start, end) {
+  const r = resumoPeriodo(studio, start, end);
   return {
-    pago,
-    falta,
-    total: pago + falta,
-    pagoAuto
+    pago: r.pago,
+    falta: r.falta,
+    total: r.total,
+    pagoAuto: round2(r.pagoAuto)
   };
 }
 const PAY_METHODS = [{
@@ -4015,7 +4089,7 @@ function AppointmentModal({
       flexWrap: "wrap"
     }
   }, React.createElement(Field, {
-    label: "Valor cobrado (deixe em branco para usar o preço dos serviços)"
+    label: "Valor cobrado (em branco = preço dos serviços; 0 = grátis/fidelidade)"
   }, React.createElement("input", {
     type: "number",
     min: "0",
@@ -4134,13 +4208,50 @@ function PaymentModal({
   const [saving, setSaving] = useState(false);
   const clientName = id => studio.clients.find(c => c.id === id)?.name || "Cliente";
   const save = async () => {
+    if (String(amount).trim() === "") {
+      toast("Informe o valor (digite 0 se o atendimento foi grátis)", "error");
+      return;
+    }
     const value = Number(String(amount).replace(",", "."));
-    if (!(value > 0)) {
-      toast("Informe o valor recebido", "error");
+    if (isNaN(value) || value < 0) {
+      toast("Valor inválido", "error");
       return;
     }
     if (!clientId) {
       toast("Escolha a cliente", "error");
+      return;
+    }
+    if (value === 0) {
+      if (!appt) {
+        toast("Para atendimento grátis, abra o agendamento e registre por ele", "error");
+        return;
+      }
+      setSaving(true);
+      try {
+        for (const id of rowIds) await DB.updateAppointment(id, concluir || appt.status === "concluido" ? {
+          price: 0,
+          status: "concluido"
+        } : {
+          price: 0
+        });
+        const fecha = concluir || appt.status === "concluido";
+        updateStudio(st => ({
+          ...st,
+          appointments: st.appointments.map(a => rowIds.includes(a.id) ? {
+            ...a,
+            price: 0,
+            ...(fecha ? {
+              status: "concluido"
+            } : {})
+          } : a)
+        }));
+        toast("Atendimento grátis registrado");
+        onClose();
+      } catch (e) {
+        console.error(e);
+        toast("Não foi possível registrar: " + (e.message || "tente novamente"), "error");
+      }
+      setSaving(false);
       return;
     }
     setSaving(true);
@@ -4269,7 +4380,7 @@ function PaymentModal({
       flexWrap: "wrap"
     }
   }, React.createElement(Field, {
-    label: "Valor recebido (R$)"
+    label: "Valor recebido (R$) — 0 = atendimento grátis"
   }, React.createElement("input", {
     type: "number",
     min: "0",
@@ -4324,7 +4435,7 @@ function PaymentModal({
     style: {
       opacity: saving ? 0.7 : 1
     }
-  }, saving ? "Salvando..." : "Registrar pagamento"));
+  }, saving ? "Salvando..." : appt && String(amount).trim() !== "" && Number(String(amount).replace(",", ".")) === 0 ? "Finalizar como grátis (fidelidade)" : "Registrar pagamento"));
 }
 function ClientPaymentsTab({
   studio,
@@ -5380,7 +5491,10 @@ function AgendaTab({
         fontSize: 13,
         color: "var(--text-2)"
       }
-    }, service?.name || "Serviço não encontrado", " · ", fmtBRL(a.price != null ? a.price : service?.price || 0))), isPaid(a) && React.createElement("span", {
+    }, service?.name || "Serviço não encontrado", " · ", fmtBRL(a.price != null ? a.price : service?.price || 0))), a.price != null && Number(a.price) === 0 && a.status !== "bloqueado" && React.createElement("span", {
+      className: "badge badge-gold",
+      title: "Atendimento grátis (cartão fidelidade)"
+    }, "Grátis"), isPaid(a) && !(a.price != null && Number(a.price) === 0) && React.createElement("span", {
       className: "badge badge-success"
     }, "Pago"), a.date === tomorrowISO && (a.status === "confirmado" || a.status === "pendente") && estadoLembrete(a) !== "" && (foiLembrado(a) ? React.createElement("span", {
       className: "badge badge-success"
@@ -5850,7 +5964,7 @@ function ClientSheet({
     style: {
       textAlign: "right"
     }
-  }, fmtBRL(valorDoAtendimento(g, studio.services))), React.createElement("td", null, React.createElement(StatusBadge, {
+  }, valorDoAtendimento(g, studio.services) === 0 ? "Grátis" : fmtBRL(valorDoAtendimento(g, studio.services))), React.createElement("td", null, React.createElement(StatusBadge, {
     status: g[0].status
   }))))))));
 }
@@ -6471,192 +6585,348 @@ function PaymentsTab({
   studio,
   onMenu
 }) {
-  const todayStr = todayISO();
-  const firstDay = todayStr.slice(0, 7) + "-01";
-  const [startDate, setStartDate] = React.useState(firstDay);
-  const [endDate, setEndDate] = React.useState(lastDayOfMonthISO(firstDay));
-  const totalReceived = studio.payments.filter(p => p.status === "pago").reduce((s, p) => s + p.amount, 0);
-  const thisMonth = studio.payments.filter(p => p.status === "pago" && p.date.slice(0, 7) === todayStr.slice(0, 7)).reduce((s, p) => s + p.amount, 0);
-  const periodAppointments = studio.appointments.filter(a => a.status !== "cancelado" && a.status !== "bloqueado" && a.date >= startDate && a.date <= endDate);
-  const _counted = new Set();
-  const valueOf = a => {
-    if (a.price != null && a.groupId) {
-      if (_counted.has(a.groupId)) return 0;
-      _counted.add(a.groupId);
-      return Number(a.price) || 0;
-    }
-    if (a.price != null) return Number(a.price) || 0;
-    const svc = studio.services.find(sv => sv.id === a.serviceId);
-    return svc?.price || 0;
+  const hoje = todayISO();
+  const inicioMes = hoje.slice(0, 7) + "-01";
+  const [startDate, setStartDate] = useState(inicioMes);
+  const [endDate, setEndDate] = useState(hoje);
+  const ini = startDate && endDate && startDate > endDate ? endDate : startDate;
+  const fim = startDate && endDate && startDate > endDate ? startDate : endDate;
+  const valido = !!ini && !!fim;
+  const r = resumoPeriodo(studio, valido ? ini : hoje, valido ? fim : hoje);
+  const ant = resumoPeriodo(studio, valido ? shiftMonthIso(ini, -1) : hoje, valido ? shiftMonthIso(fim, -1) : hoje);
+  const diff = r.pago - ant.pago;
+  const pct = ant.pago > 0 ? diff / ant.pago * 100 : null;
+  const futuro = valido && fim > hoje;
+  const maxServ = Math.max(1, ...r.servicos.map(i => i.valor));
+  const inputStyle = {
+    background: "var(--bg-2)",
+    border: "1px solid var(--line)",
+    borderRadius: 8,
+    padding: "8px 12px",
+    color: "var(--text-1)",
+    fontSize: 14
   };
-  const doneAppts = periodAppointments.filter(a => a.status === "concluido");
-  const forecastAppts = periodAppointments.filter(a => a.status === "confirmado" || a.status === "pendente");
-  const doneTotal = doneAppts.reduce((s, a) => s + valueOf(a), 0);
-  const forecastTotal = forecastAppts.reduce((s, a) => s + valueOf(a), 0);
-  const uniqueClients = new Set(doneAppts.map(a => a.clientId).filter(Boolean)).size;
-  const fin = financeiroDoPeriodo(studio, startDate, endDate);
+  const lab = {
+    fontSize: 12,
+    color: "var(--text-2)",
+    display: "block",
+    marginBottom: 4
+  };
+  const cardBox = {
+    flex: 1,
+    minWidth: 220,
+    padding: 18
+  };
+  const miniLabel = {
+    fontSize: 12.5,
+    color: "var(--text-2)",
+    marginBottom: 8,
+    display: "flex",
+    alignItems: "center",
+    gap: 7
+  };
   return React.createElement("div", null, React.createElement(TopBar, {
     title: "Faturamento",
     onMenu: onMenu
   }), React.createElement("div", {
     style: {
-      marginBottom: 20
-    }
-  }, React.createElement("div", {
-    style: {
       display: "flex",
       gap: 12,
-      alignItems: "center",
+      alignItems: "flex-end",
       flexWrap: "wrap",
-      marginBottom: 16
+      marginBottom: 6
     }
   }, React.createElement("div", null, React.createElement("label", {
-    style: {
-      fontSize: 12,
-      color: "var(--text-2)",
-      display: "block",
-      marginBottom: 4
-    }
+    style: lab
   }, "De"), React.createElement("input", {
     type: "date",
     value: startDate,
     onChange: e => setStartDate(e.target.value),
-    style: {
-      background: "var(--bg-2)",
-      border: "1px solid var(--line)",
-      borderRadius: 8,
-      padding: "8px 12px",
-      color: "var(--text-1)",
-      fontSize: 14
-    }
+    style: inputStyle
   })), React.createElement("div", null, React.createElement("label", {
-    style: {
-      fontSize: 12,
-      color: "var(--text-2)",
-      display: "block",
-      marginBottom: 4
-    }
+    style: lab
   }, "Até"), React.createElement("input", {
     type: "date",
     value: endDate,
     onChange: e => setEndDate(e.target.value),
-    style: {
-      background: "var(--bg-2)",
-      border: "1px solid var(--line)",
-      borderRadius: 8,
-      padding: "8px 12px",
-      color: "var(--text-1)",
-      fontSize: 14
+    style: inputStyle
+  })), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => {
+      setStartDate(inicioMes);
+      setEndDate(hoje);
     }
-  }))), React.createElement("div", {
+  }, "Dia 1 até hoje"), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => {
+      setStartDate(inicioMes);
+      setEndDate(lastDayOfMonthISO(inicioMes));
+    }
+  }, "Mês inteiro")), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginBottom: 18
+    }
+  }, valido ? `Somando só os atendimentos de ${fmtDate(ini)} a ${fmtDate(fim)}.` : "Escolha as duas datas."), React.createElement("div", {
     className: "card",
     style: {
-      marginBottom: 18,
+      marginBottom: 14,
       padding: 22,
       border: "1px solid rgba(199,125,255,0.35)",
       background: "linear-gradient(135deg, rgba(199,125,255,0.10), rgba(199,125,255,0.02))"
     }
   }, React.createElement("p", {
     style: {
-      fontSize: 13,
-      color: "var(--text-2)",
-      marginBottom: 14
-    }
-  }, "Total do período · ", fmtDate(startDate), " a ", fmtDate(endDate), " ", React.createElement("span", {
-    style: {
-      opacity: 0.8
-    }
-  }, "(atendimentos feitos e marcados)")), React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 24,
-      flexWrap: "wrap",
-      alignItems: "flex-end"
-    }
-  }, React.createElement("div", {
-    style: {
-      flex: 1,
-      minWidth: 150
-    }
-  }, React.createElement("p", {
-    style: {
-      fontSize: 13,
+      fontSize: 13.5,
       color: "var(--success)",
       fontWeight: 600,
-      marginBottom: 4
+      marginBottom: 6
     }
   }, "✓ Já entrou (pago)"), React.createElement("p", {
     className: "serif",
     style: {
-      fontSize: 30,
+      fontSize: 40,
       fontWeight: 500,
-      color: "var(--success)"
+      lineHeight: 1.1
     }
-  }, fmtBRL(fin.pago))), React.createElement("div", {
+  }, fmtBRL(r.pago)), React.createElement("p", {
     style: {
-      flex: 1,
-      minWidth: 150
+      fontSize: 13.5,
+      marginTop: 10,
+      color: diff > 0 ? "var(--success)" : diff < 0 ? "var(--danger)" : "var(--text-2)"
     }
-  }, React.createElement("p", {
+  }, pct == null ? diff === 0 ? "Sem pagamentos no mesmo período do mês passado para comparar" : "▲ Sem base para comparar: no mesmo período do mês passado não entrou nada" : diff === 0 ? "Igual ao mesmo período do mês passado" : `${diff > 0 ? "▲" : "▼"} ${Math.abs(pct).toFixed(0)}% ${diff > 0 ? "a mais" : "a menos"} que no mesmo período do mês passado (${fmtBRL(Math.abs(diff))})`, React.createElement("span", {
     style: {
-      fontSize: 13,
-      color: "var(--gold)",
-      fontWeight: 600,
-      marginBottom: 4
+      color: "var(--text-2)"
     }
-  }, "⏳ Falta receber"), React.createElement("p", {
-    className: "serif",
-    style: {
-      fontSize: 30,
-      fontWeight: 500,
-      color: "var(--gold)"
-    }
-  }, fmtBRL(fin.falta))), React.createElement("div", {
-    style: {
-      flex: 1,
-      minWidth: 150
-    }
-  }, React.createElement("p", {
-    style: {
-      fontSize: 13,
-      color: "var(--text-1)",
-      fontWeight: 600,
-      marginBottom: 4
-    }
-  }, "Σ Total do período"), React.createElement("p", {
-    className: "serif",
-    style: {
-      fontSize: 34,
-      fontWeight: 600
-    }
-  }, fmtBRL(fin.total)))), fin.pagoAuto > 0 && React.createElement("p", {
+  }, " · mês passado: ", fmtBRL(ant.pago))), r.pagoAuto > 0 && React.createElement("p", {
     style: {
       fontSize: 12,
       color: "var(--text-2)",
-      marginTop: 14
+      marginTop: 10
     }
-  }, "Já entrou inclui ", fmtBRL(fin.pagoAuto), " de atendimentos concluídos antes de dezembro/2026, contados como pagos automaticamente.")), React.createElement("div", {
+  }, "Inclui ", fmtBRL(r.pagoAuto), " de atendimentos concluídos antes de dezembro/2026, contados como pagos automaticamente.")), React.createElement("div", {
     style: {
       display: "flex",
       gap: 14,
+      flexWrap: "wrap",
+      marginBottom: 14
+    }
+  }, React.createElement("div", {
+    className: "card",
+    style: cardBox
+  }, React.createElement("p", {
+    style: miniLabel
+  }, React.createElement("span", {
+    style: {
+      color: "var(--gold)"
+    }
+  }, React.createElement(Icon, {
+    name: "check",
+    size: 15
+  })), "Atendimentos concluídos"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 26
+    }
+  }, r.concl.qtd, " ", React.createElement("span", {
+    style: {
+      fontSize: 15,
+      color: "var(--text-2)"
+    }
+  }, "· ", fmtBRL(r.concl.valor))), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginTop: 6
+    }
+  }, "Pagos ", fmtBRL(r.concl.pago), " · a receber ", fmtBRL(r.concl.falta), r.concl.gratis > 0 ? ` · ${r.concl.gratis} grátis` : "")), React.createElement("div", {
+    className: "card",
+    style: cardBox
+  }, React.createElement("p", {
+    style: miniLabel
+  }, React.createElement("span", {
+    style: {
+      color: "var(--lilac)"
+    }
+  }, React.createElement(Icon, {
+    name: "chart",
+    size: 15
+  })), "Ticket médio"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 26
+    }
+  }, fmtBRL(r.ticket)), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginTop: 6
+    }
+  }, "Por atendimento concluído", r.concl.gratis > 0 ? " (grátis não entram)" : "")), React.createElement("div", {
+    className: "card",
+    style: cardBox
+  }, React.createElement("p", {
+    style: miniLabel
+  }, React.createElement("span", {
+    style: {
+      color: "var(--danger)"
+    }
+  }, React.createElement(Icon, {
+    name: "x",
+    size: 15
+  })), "Cancelados e faltas"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 26
+    }
+  }, r.canc, " ", React.createElement("span", {
+    style: {
+      fontSize: 14,
+      color: "var(--text-2)"
+    }
+  }, "cancelados"), " · ", r.faltas, " ", React.createElement("span", {
+    style: {
+      fontSize: 14,
+      color: "var(--text-2)"
+    }
+  }, r.faltas === 1 ? "falta" : "faltas")))), futuro && React.createElement("div", {
+    className: "card",
+    style: {
+      marginBottom: 14,
+      padding: 20
+    }
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      marginBottom: 14
+    }
+  }, "Total do período ", React.createElement("span", {
+    style: {
+      fontWeight: 400,
+      fontSize: 12.5,
+      color: "var(--text-2)"
+    }
+  }, "· inclui dias que ainda não chegaram")), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 24,
       flexWrap: "wrap"
     }
-  }, React.createElement(StatCard, {
-    icon: "chart",
-    label: `Atendimentos concluídos (${doneAppts.length})`,
-    value: fmtBRL(doneTotal),
-    tone: "gold"
-  }), React.createElement(StatCard, {
-    icon: "scissors",
-    label: `Previsto — confirmados e pendentes (${forecastAppts.length})`,
-    value: fmtBRL(forecastTotal),
-    tone: "lilac"
-  }), React.createElement(StatCard, {
-    icon: "users",
-    label: "Clientes atendidos (concluídos)",
-    value: uniqueClients,
-    tone: "lilac"
-  }))));
+  }, React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 140
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--success)",
+      fontWeight: 600
+    }
+  }, "Já entrou (pago)"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 26
+    }
+  }, fmtBRL(r.pago))), React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 140
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--gold)",
+      fontWeight: 600
+    }
+  }, "Falta receber"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 26
+    }
+  }, fmtBRL(r.falta))), React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 140
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-1)",
+      fontWeight: 600
+    }
+  }, "Total do período"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 30,
+      fontWeight: 600
+    }
+  }, fmtBRL(r.total)))), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginTop: 14,
+      lineHeight: 1.6
+    }
+  }, "Previsto (confirmados e pendentes): ", r.prev.qtd, " ", r.prev.qtd === 1 ? "atendimento" : "atendimentos", " · ", fmtBRL(r.prev.valor), ". Total = já entrou + falta receber = concluídos + previsto", r.extras > 0 ? " + " + fmtBRL(r.extras) + " de pagamentos de cancelados/avulsos" : "", ".")), React.createElement("div", {
+    className: "card",
+    style: {
+      padding: 20
+    }
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      marginBottom: 4
+    }
+  }, "Por serviço"), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginBottom: 14
+    }
+  }, "Quanto cada serviço faturou nos atendimentos concluídos do período (soma ", fmtBRL(r.concl.valor), ")."), r.servicos.length === 0 ? React.createElement("p", {
+    style: {
+      fontSize: 13.5,
+      color: "var(--text-2)"
+    }
+  }, "Nenhum atendimento concluído neste período.") : React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, r.servicos.map(i => React.createElement("div", {
+    key: i.nome
+  }, React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: 10,
+      fontSize: 14,
+      marginBottom: 4
+    }
+  }, React.createElement("span", null, i.nome, " ", React.createElement("span", {
+    style: {
+      color: "var(--text-2)",
+      fontSize: 12.5
+    }
+  }, "· ", i.qtd, " ", i.qtd === 1 ? "atendimento" : "atendimentos")), React.createElement("b", null, fmtBRL(i.valor))), React.createElement("div", {
+    style: {
+      height: 8,
+      background: "var(--bg-2)",
+      borderRadius: 6,
+      overflow: "hidden"
+    }
+  }, React.createElement("div", {
+    style: {
+      width: Math.max(i.valor > 0 ? 3 : 0, i.valor / maxServ * 100) + "%",
+      height: "100%",
+      background: "var(--lilac)",
+      borderRadius: 6
+    }
+  })))))));
 }
 function ReportTab({
   studio,
@@ -6679,13 +6949,16 @@ function ReportTab({
     let concluidos = 0,
       cancelados = 0,
       faltas = 0,
-      valorConcluidos = 0;
+      valorConcluidos = 0,
+      pagantes = 0;
     const porServico = {};
     grupos.forEach(g => {
       const st = g[0].status;
       if (st === "cancelado") cancelados++;else if (st === "faltou") faltas++;else if (st === "concluido") {
         concluidos++;
-        valorConcluidos += valorDoAtendimento(g, studio.services);
+        const vg = valorDoAtendimento(g, studio.services);
+        valorConcluidos += vg;
+        if (vg > 0) pagantes++;
         g.forEach(r => {
           const sv = studio.services.find(v => v.id === r.serviceId);
           const nome = sv ? sv.name : "Serviço removido";
@@ -6708,7 +6981,7 @@ function ReportTab({
       faltas,
       valorConcluidos,
       lista,
-      ticket: concluidos ? valorConcluidos / concluidos : 0
+      ticket: pagantes ? valorConcluidos / pagantes : 0
     };
   };
   const cur = calc(ym),
