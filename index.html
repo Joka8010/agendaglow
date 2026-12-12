@@ -325,6 +325,13 @@ const Icon = ({
     ...props
   };
   const paths = {
+    search: React.createElement(React.Fragment, null, React.createElement("circle", {
+      cx: "11",
+      cy: "11",
+      r: "7"
+    }), React.createElement("path", {
+      d: "M21 21l-4.3-4.3"
+    })),
     calendar: React.createElement(React.Fragment, null, React.createElement("rect", {
       x: "3",
       y: "5",
@@ -713,6 +720,15 @@ const lastDayOfMonthISO = iso => {
   } = isoToYearMonth(iso);
   return `${year}-${String(month).padStart(2, "0")}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
 };
+const normText = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const matchClient = (c, q) => {
+  const nq = normText(q);
+  if (!nq) return true;
+  const dq = onlyDigits(q);
+  return normText(c.name).includes(nq) || dq.length > 0 && onlyDigits(c.phone).includes(dq);
+};
+const fmtDM = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "";
+const diffDays = (a, b) => Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
 const PAY_METHODS = [{
   id: "pix",
   label: "Pix"
@@ -746,6 +762,8 @@ function SupportWhatsappLink({
   }, "Tirar dúvidas no WhatsApp");
 }
 const DEFAULT_MSG_CONFIRMACAO = "Oi, {nome}! Confirmando seu horário de {servico} no dia {data} às {hora}. Te esperamos! \u2728";
+const DEFAULT_MSG_ANIVERSARIO = "Feliz aniversário, {nome}! Que seu dia seja maravilhoso. Com carinho, {studio} \u2728";
+const DEFAULT_MSG_SUMIDA = "Oi, {nome}, sentimos sua falta aqui no {studio}! Que tal agendar seu horário? \u2728";
 const DEFAULT_MSG_LEMBRETE = "Oi, {nome}! Passando para lembrar do seu horário de {servico} no dia {data} às {hora}. Pode confirmar sua presença? \u2728";
 function fillMessage(template, vars) {
   return (template || "").replace(/\{(nome|servico|data|hora|studio)\}/gi, (_, k) => vars[k.toLowerCase()] != null ? String(vars[k.toLowerCase()]).trim() : "").replace(/ {2,}/g, " ");
@@ -820,6 +838,8 @@ function mapStudioRow(row, owner) {
     whatsappNumber: row.whatsapp_number || "",
     msgConfirmacao: row.msg_confirmacao || "",
     msgLembrete: row.msg_lembrete || "",
+    msgAniversario: row.msg_aniversario || "",
+    msgSumida: row.msg_sumida || "",
     agendaLiberadaAte: row.agenda_liberada_ate || "",
     horario: row.horario_funcionamento || null,
     endereco: row.endereco || "",
@@ -916,6 +936,24 @@ const DB = {
     }).eq("id", studioId).select();
     if (error) throw error;
     if (!data || data.length === 0) throw new Error("O banco não gravou a alteração");
+  },
+  async saveExtraTemplates(studioId, {
+    msgAniversario,
+    msgSumida
+  }) {
+    const {
+      error
+    } = await supabaseClient.from("studios").update({
+      msg_aniversario: msgAniversario,
+      msg_sumida: msgSumida
+    }).eq("id", studioId);
+    if (error) throw error;
+    const {
+      data,
+      error: e2
+    } = await supabaseClient.from("studios").select("msg_aniversario,msg_sumida").eq("id", studioId).limit(1);
+    if (e2) throw e2;
+    if (!data || !data[0] || (data[0].msg_aniversario || "") !== msgAniversario || (data[0].msg_sumida || "") !== msgSumida) throw new Error("O banco não gravou a alteração");
   },
   async saveAgendaLiberada(studioId, value) {
     const {
@@ -1124,7 +1162,10 @@ const DB = {
     return data.map(r => ({
       id: r.id,
       name: r.name,
-      phone: r.phone || ""
+      phone: r.phone || "",
+      birthdate: r.birthdate || "",
+      notes: r.notes || "",
+      greetedYear: Number(r.birthday_greeted_year) || 0
     }));
   },
   async findClientByPhone(studioId, phone) {
@@ -1189,36 +1230,73 @@ const DB = {
   },
   async createClient(studioId, {
     name,
-    phone
+    phone,
+    birthdate
   }) {
     phone = onlyDigits(phone);
-    const {
-      data,
-      error
-    } = await supabaseClient.from("clients").insert({
+    const row = {
       studio_id: studioId,
       name,
       phone
-    }).select().single();
+    };
+    if (birthdate) row.birthdate = birthdate;
+    const {
+      data,
+      error
+    } = await supabaseClient.from("clients").insert(row).select().single();
     if (error) throw error;
     return {
       id: data.id,
       name: data.name,
-      phone: data.phone || ""
+      phone: data.phone || "",
+      birthdate: data.birthdate || "",
+      notes: data.notes || "",
+      greetedYear: Number(data.birthday_greeted_year) || 0
     };
   },
   async updateClient(clientId, {
     name,
-    phone
-  }) {
+    phone,
+    birthdate
+  }, hadBirthdate) {
     phone = onlyDigits(phone);
+    const payload = {
+      name,
+      phone
+    };
+    if (birthdate || hadBirthdate) payload.birthdate = birthdate || null;
+    const {
+      error
+    } = await supabaseClient.from("clients").update(payload).eq("id", clientId);
+    if (error) throw error;
+  },
+  async saveClientNotes(clientId, notes) {
     const {
       error
     } = await supabaseClient.from("clients").update({
-      name,
-      phone
+      notes: notes || null
     }).eq("id", clientId);
     if (error) throw error;
+    const {
+      data,
+      error: e2
+    } = await supabaseClient.from("clients").select("notes").eq("id", clientId).limit(1);
+    if (e2) throw e2;
+    if (!data || !data[0] || (data[0].notes || "") !== (notes || "")) throw new Error("O banco não gravou a alteração");
+  },
+  async markBirthdayGreeted(clientId, year) {
+    const {
+      error
+    } = await supabaseClient.from("clients").update({
+      birthday_greeted_year: year
+    }).eq("id", clientId);
+    if (error) throw error;
+    const {
+      data,
+      error: e2
+    } = await supabaseClient.from("clients").select("birthday_greeted_year").eq("id", clientId).limit(1);
+    if (e2) throw e2;
+    if (!data || !data[0] || Number(data[0].birthday_greeted_year) !== year) throw new Error("O banco não gravou a alteração");
   },
   async deleteClient(clientId) {
     const {
@@ -1597,6 +1675,10 @@ function StatusBadge({
     concluido: {
       cls: "badge-lilac",
       label: "Concluído"
+    },
+    faltou: {
+      cls: "badge-danger",
+      label: "Faltou"
     },
     pago: {
       cls: "badge-success",
@@ -3273,6 +3355,10 @@ function StudioSidebar({
     label: "Faturamento",
     icon: "chart"
   }, {
+    id: "relatorio",
+    label: "Relatório",
+    icon: "star"
+  }, {
     id: "pagamentos",
     label: "Pagamentos",
     icon: "money"
@@ -3642,6 +3728,111 @@ function MonthCalendar({
     }
   }, "Ir para hoje"))));
 }
+function ClientPicker({
+  clients,
+  value,
+  onChange
+}) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const sel = clients.find(c => c.id === value);
+  const results = clients.filter(c => matchClient(c, q)).slice(0, 40);
+  const label = sel ? sel.name + (sel.phone ? " — " + formatPhone(sel.phone) : "") : "";
+  return React.createElement("div", null, React.createElement("div", {
+    style: {
+      position: "relative"
+    }
+  }, React.createElement("span", {
+    style: {
+      position: "absolute",
+      left: 12,
+      top: "50%",
+      transform: "translateY(-50%)",
+      color: "var(--text-2)",
+      display: "flex",
+      pointerEvents: "none"
+    }
+  }, React.createElement(Icon, {
+    name: "search",
+    size: 16
+  })), React.createElement("input", {
+    type: "text",
+    autoComplete: "off",
+    placeholder: "Buscar cliente por nome ou telefone...",
+    value: open ? q : label,
+    onFocus: () => {
+      setOpen(true);
+      setQ("");
+    },
+    onChange: e => {
+      setQ(e.target.value);
+      setOpen(true);
+    },
+    onBlur: () => setTimeout(() => setOpen(false), 200),
+    style: {
+      paddingLeft: 36
+    }
+  })), open && React.createElement("div", {
+    role: "listbox",
+    style: {
+      marginTop: 6,
+      maxHeight: 220,
+      overflowY: "auto",
+      border: "1px solid var(--line-strong)",
+      borderRadius: 10,
+      background: "var(--bg-1)"
+    }
+  }, results.length === 0 ? React.createElement("p", {
+    style: {
+      padding: 12,
+      fontSize: 13,
+      color: "var(--text-2)"
+    }
+  }, "Nenhuma cliente encontrada") : results.map(c => React.createElement("button", {
+    type: "button",
+    key: c.id,
+    role: "option",
+    onMouseDown: e => e.preventDefault(),
+    onClick: () => {
+      onChange(c.id);
+      setOpen(false);
+      setQ("");
+    },
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      width: "100%",
+      textAlign: "left",
+      padding: "9px 12px",
+      background: c.id === value ? "rgba(199,125,255,0.10)" : "transparent",
+      border: "none",
+      borderBottom: "1px solid var(--line)",
+      color: "var(--text-0)",
+      cursor: "pointer"
+    }
+  }, React.createElement(Avatar, {
+    name: c.name,
+    size: 28
+  }), React.createElement("span", {
+    style: {
+      flex: 1,
+      minWidth: 0
+    }
+  }, React.createElement("span", {
+    style: {
+      display: "block",
+      fontSize: 14,
+      fontWeight: 500
+    }
+  }, c.name), React.createElement("span", {
+    style: {
+      display: "block",
+      fontSize: 12,
+      color: "var(--text-2)"
+    }
+  }, c.phone ? formatPhone(c.phone) : "sem telefone"))))));
+}
 function AppointmentModal({
   studio,
   onClose,
@@ -3720,15 +3911,11 @@ function AppointmentModal({
     onClose: onClose
   }), React.createElement(Field, {
     label: "Cliente"
-  }, React.createElement("select", {
+  }, React.createElement(ClientPicker, {
+    clients: studio.clients,
     value: clientId,
-    onChange: e => setClientId(e.target.value)
-  }, clientId && !studio.clients.some(c => c.id === clientId) && React.createElement("option", {
-    value: clientId
-  }, "Cliente (carregando...)"), studio.clients.map(c => React.createElement("option", {
-    key: c.id,
-    value: c.id
-  }, c.name, c.phone ? " — " + formatPhone(c.phone) : "")))), React.createElement(Field, {
+    onChange: setClientId
+  })), React.createElement(Field, {
     label: "Serviço (pode marcar mais de um)"
   }, React.createElement("div", {
     style: {
@@ -3822,6 +4009,8 @@ function AppointmentModal({
   }, "Pendente"), React.createElement("option", {
     value: "concluido"
   }, "Concluído"), React.createElement("option", {
+    value: "faltou"
+  }, "Faltou"), React.createElement("option", {
     value: "cancelado"
   }, "Cancelado"))), client?.phone && React.createElement("a", {
     href: buildWhatsappLink(client.phone, waMessage),
@@ -4402,14 +4591,22 @@ function AgendaTab({
     setLembrados(n => n + 1);
   };
   const askRef = useRef(null);
+  const perguntarEnvio = q => {
+    askRef.current = {
+      ...q,
+      saiu: false
+    };
+  };
   const marcarLembrado = a => {
     const nome = (getClient(a.clientId)?.name || "").split(" ")[0] || "a cliente";
     if (estadoLembrete(a) !== "enviado") gravarEstado(lembreteKey(a), "aberto");
-    askRef.current = {
-      key: lembreteKey(a),
-      nome,
-      saiu: false
-    };
+    const key = lembreteKey(a);
+    perguntarEnvio({
+      titulo: "Você enviou o lembrete?",
+      corpo: `Você enviou a mensagem para ${nome} no WhatsApp?`,
+      onSim: () => gravarEstado(key, "1"),
+      onNao: () => gravarEstado(key, "aberto")
+    });
   };
   useEffect(() => {
     const perguntar = async () => {
@@ -4417,12 +4614,12 @@ function AgendaTab({
       if (!q || !q.saiu) return;
       askRef.current = null;
       const enviou = await confirmDialog({
-        title: "Você enviou o lembrete?",
-        body: `Você enviou a mensagem para ${q.nome} no WhatsApp?`,
+        title: q.titulo,
+        body: q.corpo,
         confirmLabel: "Sim, enviei",
         cancelLabel: "Ainda não"
       });
-      gravarEstado(q.key, enviou ? "1" : "aberto");
+      if (enviou) q.onSim && q.onSim();else q.onNao && q.onNao();
     };
     const onHide = () => {
       if (askRef.current) askRef.current.saiu = true;
@@ -4440,6 +4637,51 @@ function AgendaTab({
       window.removeEventListener("focus", onShow);
     };
   }, []);
+  const hojeISO = todayISO();
+  const aniversarios = [];
+  for (let off = 0; off <= 3; off++) {
+    const iso = addDays(hojeISO, -off);
+    studio.clients.filter(c => c.birthdate && c.birthdate.slice(5) === iso.slice(5)).forEach(c => {
+      const ano = Number(iso.slice(0, 4));
+      aniversarios.push({
+        c,
+        iso,
+        off,
+        ano,
+        feito: c.greetedYear === ano
+      });
+    });
+  }
+  const anivHoje = aniversarios.filter(x => x.off === 0);
+  const anivRecentes = aniversarios.filter(x => x.off > 0 && !x.feito);
+  const marcarParabens = async (c, ano) => {
+    try {
+      await DB.markBirthdayGreeted(c.id, ano);
+      updateStudio(st => ({
+        ...st,
+        clients: st.clients.map(x => x.id === c.id ? {
+          ...x,
+          greetedYear: ano
+        } : x)
+      }));
+      toast("Parabéns registrado");
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível registrar: " + (e.message || "tente novamente"), "error");
+    }
+  };
+  const linkParabens = c => buildWhatsappLink(c.phone, fillMessage(studio.msgAniversario || DEFAULT_MSG_ANIVERSARIO, {
+    nome: (c.name || "").split(" ")[0],
+    servico: "",
+    data: "",
+    hora: "",
+    studio: studio.name
+  }));
+  const abrirParabens = x => perguntarEnvio({
+    titulo: "Você enviou os parabéns?",
+    corpo: `Você enviou a mensagem de parabéns para ${(x.c.name || "").split(" ")[0]} no WhatsApp?`,
+    onSim: () => marcarParabens(x.c, x.ano)
+  });
   const [payAppt, setPayAppt] = useState(null);
   const paidIds = new Set(studio.clientPayments.map(p => p.appointmentId).filter(Boolean));
   const isPaid = a => paidIds.has(a.id) || a.groupId && studio.appointments.some(x => x.groupId === a.groupId && x.date === a.date && paidIds.has(x.id));
@@ -4476,7 +4718,7 @@ function AgendaTab({
     } = data;
     const ids = serviceIds && serviceIds.length > 0 ? serviceIds : [data.serviceId];
     const mudouQuando = !editing || editing.date !== rest.date || String(editing.time).slice(0, 5) !== String(rest.time).slice(0, 5);
-    if (mudouQuando && rest.status !== "concluido" && rest.status !== "cancelado") {
+    if (mudouQuando && rest.status !== "concluido" && rest.status !== "cancelado" && rest.status !== "faltou") {
       const quando = new Date(`${rest.date}T${rest.time}:00`);
       if (!isNaN(quando) && quando < new Date()) {
         const okPassado = await confirmDialog({
@@ -4698,7 +4940,69 @@ function AgendaTab({
       name: "shield",
       size: 15
     }), " Bloquear horário"))
-  }), pendingAppts.length > 0 && React.createElement("div", {
+  }), (anivHoje.length > 0 || anivRecentes.length > 0) && React.createElement("div", {
+    className: "card",
+    style: {
+      marginBottom: 20,
+      border: "1px solid rgba(255,140,200,0.35)",
+      background: "rgba(255,140,200,0.06)"
+    }
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14.5,
+      marginBottom: 12
+    }
+  }, "🎂 Aniversariantes"), React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 10
+    }
+  }, [...anivHoje, ...anivRecentes].map(x => React.createElement("div", {
+    key: x.c.id + x.iso,
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 12,
+      flexWrap: "wrap",
+      padding: 10,
+      background: "var(--bg-1)",
+      borderRadius: 8
+    }
+  }, React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 180
+    }
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14
+    }
+  }, x.off === 0 ? `Hoje é aniversário de ${x.c.name}` : `${x.c.name} fez aniversário em ${fmtDM(x.iso)}`), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)"
+    }
+  }, x.off === 0 ? "Hoje" : x.off === 1 ? "Ontem" : `Há ${x.off} dias`, x.feito ? " · parabenizada ✓" : " · ainda não parabenizada")), !x.feito && (x.c.phone ? React.createElement("a", {
+    className: "btn btn-primary btn-sm",
+    href: linkParabens(x.c),
+    target: "_blank",
+    rel: "noopener noreferrer",
+    onClick: () => abrirParabens(x)
+  }, React.createElement(Icon, {
+    name: "whatsapp",
+    size: 14
+  }), " Mandar parabéns no WhatsApp") : React.createElement("span", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)"
+    }
+  }, "Sem WhatsApp")), !x.feito && React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => marcarParabens(x.c, x.ano)
+  }, "Marcar como parabenizada"))))), pendingAppts.length > 0 && React.createElement("div", {
     className: "card",
     style: {
       marginBottom: 20,
@@ -5240,6 +5544,8 @@ function ClientModal({
 }) {
   const [name, setName] = useState(editing?.name || "");
   const [phone, setPhone] = useState(editing?.phone ? formatPhone(editing.phone) : "");
+  const [birthdate, setBirthdate] = useState(editing?.birthdate || "");
+  const [saving, setSaving] = useState(false);
   const canSave = name.trim().length >= 2 && onlyDigits(phone).length >= 10;
   return React.createElement(Modal, {
     onClose: onClose
@@ -5260,17 +5566,231 @@ function ClientModal({
     placeholder: "(11) 99999-0000",
     value: phone,
     onChange: e => setPhone(maskPhone(e.target.value))
+  })), React.createElement(Field, {
+    label: "Data de nascimento (opcional)"
+  }, React.createElement("input", {
+    type: "date",
+    value: birthdate,
+    max: todayISO(),
+    onChange: e => setBirthdate(e.target.value)
   })), React.createElement("button", {
     className: "btn btn-primary btn-block",
-    disabled: !canSave,
+    disabled: !canSave || saving,
     style: {
-      opacity: canSave ? 1 : 0.5
+      opacity: canSave && !saving ? 1 : 0.5
     },
-    onClick: () => onSave({
-      name,
-      phone
-    })
+    onClick: async () => {
+      setSaving(true);
+      await onSave({
+        name: name.trim(),
+        phone,
+        birthdate
+      });
+      setSaving(false);
+    }
   }, "Salvar cliente"));
+}
+function valorDoAtendimento(rows, services) {
+  const comPreco = rows.find(r => r.price != null);
+  if (rows.length > 1 && comPreco) return Number(comPreco.price) || 0;
+  return rows.reduce((sum, r) => sum + (r.price != null ? Number(r.price) || 0 : services.find(sv => sv.id === r.serviceId)?.price || 0), 0);
+}
+function agruparAtendimentos(appts) {
+  const m = new Map();
+  appts.forEach(a => {
+    const k = (a.groupId || a.id) + "|" + a.date;
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(a);
+  });
+  return Array.from(m.values());
+}
+function ClientSheet({
+  studio,
+  client,
+  onClose,
+  onEdit,
+  updateStudio
+}) {
+  const toast = useToast();
+  const [notes, setNotes] = useState(client.notes || "");
+  const [saving, setSaving] = useState(false);
+  const grupos = agruparAtendimentos(studio.appointments.filter(a => a.clientId === client.id && a.status !== "bloqueado")).sort((x, y) => (y[0].date + y[0].time).localeCompare(x[0].date + x[0].time));
+  const nomes = rows => rows.map(r => studio.services.find(sv => sv.id === r.serviceId)?.name || "Serviço removido").join(" + ");
+  const concluidos = grupos.filter(g => g[0].status === "concluido");
+  const totalGasto = concluidos.reduce((sum, g) => sum + valorDoAtendimento(g, studio.services), 0);
+  const totalPago = (studio.clientPayments || []).filter(p => p.clientId === client.id).reduce((sum, p) => sum + p.amount, 0);
+  const ultima = concluidos[0] ? concluidos[0][0].date : "";
+  const salvar = async () => {
+    setSaving(true);
+    try {
+      await DB.saveClientNotes(client.id, notes.trim());
+      updateStudio(st => ({
+        ...st,
+        clients: st.clients.map(c => c.id === client.id ? {
+          ...c,
+          notes: notes.trim()
+        } : c)
+      }));
+      toast("Observações salvas");
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível salvar: " + (e.message || "tente novamente"), "error");
+    }
+    setSaving(false);
+  };
+  const mudou = notes.trim() !== (client.notes || "");
+  return React.createElement(Modal, {
+    onClose: onClose,
+    width: 640
+  }, React.createElement(ModalHeader, {
+    title: "Ficha da cliente",
+    onClose: onClose
+  }), React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 14,
+      marginBottom: 16,
+      flexWrap: "wrap"
+    }
+  }, React.createElement(Avatar, {
+    name: client.name,
+    size: 52
+  }), React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 160
+    }
+  }, React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 20,
+      fontWeight: 500
+    }
+  }, client.name), React.createElement("p", {
+    style: {
+      fontSize: 13.5,
+      color: "var(--text-1)"
+    }
+  }, client.phone ? formatPhone(client.phone) : "Sem telefone"), client.birthdate && React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-2)"
+    }
+  }, "🎂 Aniversário: ", fmtDM(client.birthdate), " (", fmtDate(client.birthdate), ")")), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => onEdit(client)
+  }, React.createElement(Icon, {
+    name: "edit",
+    size: 14
+  }), " Editar cadastro")), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 10,
+      flexWrap: "wrap",
+      marginBottom: 18
+    }
+  }, React.createElement("div", {
+    className: "card",
+    style: {
+      flex: 1,
+      minWidth: 150,
+      padding: 14
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)"
+    }
+  }, "Total gasto (atendimentos concluídos)"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 22
+    }
+  }, fmtBRL(totalGasto))), React.createElement("div", {
+    className: "card",
+    style: {
+      flex: 1,
+      minWidth: 130,
+      padding: 14
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)"
+    }
+  }, "Pagamentos registrados"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 22
+    }
+  }, fmtBRL(totalPago))), React.createElement("div", {
+    className: "card",
+    style: {
+      flex: 1,
+      minWidth: 130,
+      padding: 14
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)"
+    }
+  }, "Visitas / última"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 22
+    }
+  }, concluidos.length, ultima ? " · " + fmtDM(ultima) : ""))), React.createElement(Field, {
+    label: "Observações (alergia, preferência, cor que usa...)"
+  }, React.createElement("textarea", {
+    rows: 3,
+    value: notes,
+    onChange: e => setNotes(e.target.value),
+    placeholder: "Ex: alérgica a acetona; gosta de nude rosado",
+    style: {
+      width: "100%",
+      resize: "vertical"
+    }
+  })), React.createElement("button", {
+    className: "btn btn-primary btn-sm",
+    onClick: salvar,
+    disabled: saving || !mudou,
+    style: {
+      opacity: saving || !mudou ? 0.6 : 1,
+      marginBottom: 20
+    }
+  }, saving ? "Salvando..." : "Salvar observações"), React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14,
+      marginBottom: 8
+    }
+  }, "Histórico de agendamentos (", grupos.length, ")"), grupos.length === 0 ? React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-2)"
+    }
+  }, "Essa cliente ainda não tem agendamentos.") : React.createElement("div", {
+    style: {
+      maxHeight: 260,
+      overflowY: "auto",
+      border: "1px solid var(--line)",
+      borderRadius: 10
+    }
+  }, React.createElement("table", null, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Data"), React.createElement("th", null, "Serviço"), React.createElement("th", {
+    style: {
+      textAlign: "right"
+    }
+  }, "Valor"), React.createElement("th", null, "Status"))), React.createElement("tbody", null, grupos.map(g => React.createElement("tr", {
+    key: g[0].id
+  }, React.createElement("td", null, fmtDate(g[0].date), " ", String(g[0].time).slice(0, 5)), React.createElement("td", null, nomes(g)), React.createElement("td", {
+    style: {
+      textAlign: "right"
+    }
+  }, fmtBRL(valorDoAtendimento(g, studio.services))), React.createElement("td", null, React.createElement(StatusBadge, {
+    status: g[0].status
+  }))))))));
 }
 function ClientsTab({
   studio,
@@ -5280,34 +5800,44 @@ function ClientsTab({
   const toast = useToast();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [sheetId, setSheetId] = useState(null);
   const [search, setSearch] = useState("");
-  const filtered = studio.clients.filter(c => c.name.toLowerCase().includes(search.toLowerCase()));
+  const [sumidasAberto, setSumidasAberto] = useState(true);
+  const [, setTick] = useState(0);
+  const filtered = studio.clients.filter(c => matchClient(c, search));
   const save = async data => {
     const dup = studio.clients.find(c => c.id !== (editing && editing.id) && onlyDigits(c.phone) === onlyDigits(data.phone));
     if (dup) {
       toast(`Já existe uma cliente com esse WhatsApp: ${dup.name}`, "error");
       return;
     }
-    if (editing) {
-      await DB.updateClient(editing.id, data);
-      updateStudio(st => ({
-        ...st,
-        clients: st.clients.map(c => c.id === editing.id ? {
-          ...c,
-          ...data
-        } : c)
-      }));
-      toast("Cliente atualizado");
-    } else {
-      const created = await DB.createClient(studio.id, data);
-      updateStudio(st => ({
-        ...st,
-        clients: [...st.clients, created]
-      }));
-      toast("Cliente cadastrado");
+    try {
+      if (editing) {
+        await DB.updateClient(editing.id, data, !!editing.birthdate);
+        updateStudio(st => ({
+          ...st,
+          clients: st.clients.map(c => c.id === editing.id ? {
+            ...c,
+            name: data.name,
+            phone: onlyDigits(data.phone),
+            birthdate: data.birthdate || ""
+          } : c)
+        }));
+        toast("Cliente atualizado");
+      } else {
+        const created = await DB.createClient(studio.id, data);
+        updateStudio(st => ({
+          ...st,
+          clients: [...st.clients, created]
+        }));
+        toast("Cliente cadastrado");
+      }
+      setModalOpen(false);
+      setEditing(null);
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível salvar: " + (e.message || "tente novamente"), "error");
     }
-    setModalOpen(false);
-    setEditing(null);
   };
   const remove = async id => {
     const c = studio.clients.find(x => x.id === id);
@@ -5331,6 +5861,42 @@ function ClientsTab({
     }
   };
   const visitsCount = clientId => studio.appointments.filter(a => a.clientId === clientId && a.status === "concluido").length;
+  const hoje = todayISO();
+  const sumidas = studio.clients.map(c => {
+    const ap = studio.appointments.filter(a => a.clientId === c.id && (a.status === "concluido" || a.status === "confirmado" || a.status === "pendente"));
+    if (ap.some(a => a.date >= hoje && (a.status === "confirmado" || a.status === "pendente"))) return null;
+    const passadas = ap.filter(a => a.date < hoje && (a.status === "concluido" || a.status === "confirmado")).map(a => a.date).sort();
+    if (passadas.length === 0) return null;
+    const ultima = passadas[passadas.length - 1];
+    const dias = diffDays(ultima, hoje);
+    return dias > 30 ? {
+      c,
+      ultima,
+      dias
+    } : null;
+  }).filter(Boolean).sort((x, y) => y.dias - x.dias);
+  const chamadaKey = c => `bchSumida:${studio.id}:${c.id}`;
+  const chamadaEm = c => {
+    try {
+      return localStorage.getItem(chamadaKey(c)) || "";
+    } catch (e) {
+      return "";
+    }
+  };
+  const chamar = c => {
+    try {
+      localStorage.setItem(chamadaKey(c), hoje);
+    } catch (e) {}
+    setTick(n => n + 1);
+  };
+  const linkSumida = c => buildWhatsappLink(c.phone, fillMessage(studio.msgSumida || DEFAULT_MSG_SUMIDA, {
+    nome: (c.name || "").split(" ")[0],
+    servico: "",
+    data: "",
+    hora: "",
+    studio: studio.name
+  }));
+  const sheetClient = sheetId ? studio.clients.find(c => c.id === sheetId) : null;
   return React.createElement("div", null, React.createElement(TopBar, {
     title: "Clientes",
     onMenu: onMenu,
@@ -5344,16 +5910,122 @@ function ClientsTab({
       name: "plus",
       size: 15
     }), " Novo cliente")
-  }), React.createElement("div", {
+  }), sumidas.length > 0 && React.createElement("div", {
+    className: "card",
+    style: {
+      marginBottom: 20,
+      border: "1px solid rgba(199,125,255,0.30)"
+    }
+  }, React.createElement("button", {
+    onClick: () => setSumidasAberto(v => !v),
+    style: {
+      display: "flex",
+      width: "100%",
+      alignItems: "center",
+      justifyContent: "space-between",
+      background: "none",
+      border: "none",
+      color: "var(--text-0)",
+      cursor: "pointer",
+      padding: 0,
+      textAlign: "left"
+    }
+  }, React.createElement("span", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14.5
+    }
+  }, "Clientes sumidas (", sumidas.length, ") ", React.createElement("span", {
+    style: {
+      fontWeight: 400,
+      fontSize: 12.5,
+      color: "var(--text-2)"
+    }
+  }, "— sem agendar há mais de 30 dias")), React.createElement(Icon, {
+    name: sumidasAberto ? "chevronDown" : "chevronRight",
+    size: 16
+  })), sumidasAberto && React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 8,
+      marginTop: 14,
+      maxHeight: 340,
+      overflowY: "auto"
+    }
+  }, sumidas.map(({
+    c,
+    ultima,
+    dias
+  }) => React.createElement("div", {
+    key: c.id,
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 12,
+      flexWrap: "wrap",
+      padding: 10,
+      background: "var(--bg-1)",
+      borderRadius: 8
+    }
+  }, React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 160
+    }
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14,
+      cursor: "pointer"
+    },
+    onClick: () => setSheetId(c.id)
+  }, c.name), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)"
+    }
+  }, "Último agendamento há ", dias, " dias (", fmtDate(ultima), ")", chamadaEm(c) ? " · chamada em " + fmtDM(chamadaEm(c)) : "")), c.phone ? React.createElement("a", {
+    className: "btn btn-primary btn-sm",
+    href: linkSumida(c),
+    target: "_blank",
+    rel: "noopener noreferrer",
+    onClick: () => chamar(c)
+  }, React.createElement(Icon, {
+    name: "whatsapp",
+    size: 14
+  }), " Chamar no WhatsApp") : React.createElement("span", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)"
+    }
+  }, "Sem WhatsApp"))))), React.createElement("div", {
     style: {
       marginBottom: 18,
-      maxWidth: 320
+      maxWidth: 360,
+      position: "relative"
     }
-  }, React.createElement("input", {
+  }, React.createElement("span", {
+    style: {
+      position: "absolute",
+      left: 12,
+      top: "50%",
+      transform: "translateY(-50%)",
+      color: "var(--text-2)",
+      display: "flex",
+      pointerEvents: "none"
+    }
+  }, React.createElement(Icon, {
+    name: "search",
+    size: 16
+  })), React.createElement("input", {
     type: "text",
-    placeholder: "Buscar cliente...",
+    placeholder: "Buscar por nome ou telefone...",
     value: search,
-    onChange: e => setSearch(e.target.value)
+    onChange: e => setSearch(e.target.value),
+    style: {
+      paddingLeft: 36
+    }
   })), filtered.length === 0 ? React.createElement(EmptyState, {
     icon: "users",
     title: "Nenhum cliente encontrado",
@@ -5374,7 +6046,11 @@ function ClientsTab({
   }, React.createElement("div", {
     className: "table-wrap"
   }, React.createElement("table", null, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Cliente"), React.createElement("th", null, "WhatsApp"), React.createElement("th", null, "Visitas concluídas"), React.createElement("th", null))), React.createElement("tbody", null, filtered.map(c => React.createElement("tr", {
-    key: c.id
+    key: c.id,
+    style: {
+      cursor: "pointer"
+    },
+    onClick: () => setSheetId(c.id)
   }, React.createElement("td", null, React.createElement("div", {
     style: {
       display: "flex",
@@ -5384,7 +6060,7 @@ function ClientsTab({
   }, React.createElement(Avatar, {
     name: c.name,
     size: 32
-  }), " ", c.name)), React.createElement("td", {
+  }), " ", c.name, c.birthdate && c.birthdate.slice(5) === hoje.slice(5) ? " 🎂" : "")), React.createElement("td", {
     style: {
       color: "var(--text-1)"
     }
@@ -5400,7 +6076,8 @@ function ClientsTab({
       display: "flex",
       gap: 6,
       justifyContent: "flex-end"
-    }
+    },
+    onClick: e => e.stopPropagation()
   }, React.createElement("button", {
     className: "btn btn-ghost btn-sm",
     style: {
@@ -5425,7 +6102,17 @@ function ClientsTab({
   }, React.createElement(Icon, {
     name: "trash",
     size: 14
-  })))))))))), modalOpen && React.createElement(ClientModal, {
+  })))))))))), sheetClient && React.createElement(ClientSheet, {
+    studio: studio,
+    client: sheetClient,
+    updateStudio: updateStudio,
+    onClose: () => setSheetId(null),
+    onEdit: c => {
+      setSheetId(null);
+      setEditing(c);
+      setModalOpen(true);
+    }
+  }), modalOpen && React.createElement(ClientModal, {
     editing: editing,
     onClose: () => {
       setModalOpen(false);
@@ -5827,6 +6514,237 @@ function PaymentsTab({
     tone: "lilac"
   }))));
 }
+function ReportTab({
+  studio,
+  onMenu
+}) {
+  const hoje = todayISO();
+  const [ym, setYm] = useState(hoje.slice(0, 7));
+  const shift = (x, n) => {
+    const [y, m] = x.split("-").map(Number);
+    const d = new Date(y, m - 1 + n, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  };
+  const label = x => {
+    const [y, m] = x.split("-").map(Number);
+    return `${MONTH_NAMES[m - 1]} de ${y}`;
+  };
+  const calc = x => {
+    const recebido = (studio.clientPayments || []).filter(p => (p.paidAt || "").slice(0, 7) === x).reduce((sum, p) => sum + p.amount, 0);
+    const grupos = agruparAtendimentos(studio.appointments.filter(a => a.date.slice(0, 7) === x && a.status !== "bloqueado"));
+    let concluidos = 0,
+      cancelados = 0,
+      faltas = 0,
+      valorConcluidos = 0;
+    const porServico = {};
+    grupos.forEach(g => {
+      const st = g[0].status;
+      if (st === "cancelado") cancelados++;else if (st === "faltou") faltas++;else if (st === "concluido") {
+        concluidos++;
+        valorConcluidos += valorDoAtendimento(g, studio.services);
+        g.forEach(r => {
+          const sv = studio.services.find(v => v.id === r.serviceId);
+          const nome = sv ? sv.name : "Serviço removido";
+          const valor = g.length === 1 && r.price != null ? Number(r.price) || 0 : sv?.price || 0;
+          if (!porServico[nome]) porServico[nome] = {
+            nome,
+            qtd: 0,
+            valor: 0
+          };
+          porServico[nome].qtd += 1;
+          porServico[nome].valor += valor;
+        });
+      }
+    });
+    const lista = Object.values(porServico).sort((p, q) => q.valor - p.valor || q.qtd - p.qtd);
+    return {
+      recebido,
+      concluidos,
+      cancelados,
+      faltas,
+      valorConcluidos,
+      lista,
+      ticket: concluidos ? valorConcluidos / concluidos : 0
+    };
+  };
+  const cur = calc(ym),
+    prev = calc(shift(ym, -1));
+  const diff = cur.recebido - prev.recebido;
+  const pct = prev.recebido > 0 ? diff / prev.recebido * 100 : null;
+  const maxValor = Math.max(1, ...cur.lista.map(i => i.valor));
+  const navBtn = {
+    padding: 8
+  };
+  return React.createElement("div", null, React.createElement(TopBar, {
+    title: "Relatório",
+    onMenu: onMenu,
+    right: React.createElement("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 8
+      }
+    }, React.createElement("button", {
+      className: "btn btn-ghost btn-sm",
+      style: navBtn,
+      "aria-label": "Mês anterior",
+      onClick: () => setYm(shift(ym, -1))
+    }, React.createElement(Icon, {
+      name: "chevronLeft",
+      size: 16
+    })), React.createElement("span", {
+      style: {
+        fontWeight: 600,
+        minWidth: 150,
+        textAlign: "center"
+      }
+    }, label(ym)), React.createElement("button", {
+      className: "btn btn-ghost btn-sm",
+      style: {
+        ...navBtn,
+        opacity: ym >= hoje.slice(0, 7) ? 0.4 : 1
+      },
+      disabled: ym >= hoje.slice(0, 7),
+      "aria-label": "Próximo mês",
+      onClick: () => setYm(shift(ym, 1))
+    }, React.createElement(Icon, {
+      name: "chevronRight",
+      size: 16
+    })))
+  }), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 14,
+      flexWrap: "wrap",
+      marginBottom: 14
+    }
+  }, React.createElement("div", {
+    className: "card stat-card",
+    style: {
+      flex: 2,
+      minWidth: 240
+    }
+  }, React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      color: "var(--text-2)",
+      fontSize: 13,
+      marginBottom: 10
+    }
+  }, React.createElement("span", {
+    style: {
+      color: "var(--success)"
+    }
+  }, React.createElement(Icon, {
+    name: "money",
+    size: 16
+  })), "Faturamento do mês (pagamentos recebidos)"), React.createElement("p", {
+    className: "serif",
+    style: {
+      fontSize: 30,
+      fontWeight: 500
+    }
+  }, fmtBRL(cur.recebido)), React.createElement("p", {
+    style: {
+      fontSize: 13,
+      marginTop: 6,
+      color: diff > 0 ? "var(--success)" : diff < 0 ? "var(--danger)" : "var(--text-2)"
+    }
+  }, diff === 0 ? "Igual a " : (diff > 0 ? "▲ " : "▼ ") + fmtBRL(Math.abs(diff)) + (pct != null ? ` (${Math.abs(pct).toFixed(0)}%) ${diff > 0 ? "a mais" : "a menos"} que ` : " em relação a "), MONTH_NAMES[Number(shift(ym, -1).slice(5)) - 1], React.createElement("span", {
+    style: {
+      color: "var(--text-2)"
+    }
+  }, " (", fmtBRL(prev.recebido), ")", pct == null && prev.recebido === 0 ? " — mês anterior sem pagamentos registrados" : ""))), React.createElement(StatCard, {
+    icon: "chart",
+    label: "Ticket médio por atendimento",
+    value: fmtBRL(cur.ticket),
+    tone: "gold"
+  })), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 14,
+      flexWrap: "wrap",
+      marginBottom: 22
+    }
+  }, React.createElement(StatCard, {
+    icon: "check",
+    label: "Atendimentos concluídos",
+    value: cur.concluidos,
+    tone: "success"
+  }), React.createElement(StatCard, {
+    icon: "x",
+    label: "Cancelados",
+    value: cur.cancelados,
+    tone: "lilac"
+  }), React.createElement(StatCard, {
+    icon: "clock",
+    label: "Faltas",
+    value: cur.faltas,
+    tone: "lilac"
+  })), React.createElement("div", {
+    className: "card"
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      marginBottom: 4
+    }
+  }, "Faturamento por serviço"), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginBottom: 14
+    }
+  }, "Atendimentos concluídos no mês, do que mais vende para o que menos vende (valor pelo preço do serviço)."), cur.lista.length === 0 ? React.createElement("p", {
+    style: {
+      fontSize: 13.5,
+      color: "var(--text-2)"
+    }
+  }, "Nenhum atendimento concluído em ", label(ym), ".") : React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 12
+    }
+  }, cur.lista.map(i => React.createElement("div", {
+    key: i.nome
+  }, React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: 10,
+      fontSize: 14,
+      marginBottom: 4
+    }
+  }, React.createElement("span", null, i.nome, " ", React.createElement("span", {
+    style: {
+      color: "var(--text-2)",
+      fontSize: 12.5
+    }
+  }, "· ", i.qtd, " ", i.qtd === 1 ? "atendimento" : "atendimentos")), React.createElement("b", null, fmtBRL(i.valor))), React.createElement("div", {
+    style: {
+      height: 8,
+      background: "var(--bg-2)",
+      borderRadius: 6,
+      overflow: "hidden"
+    }
+  }, React.createElement("div", {
+    style: {
+      width: Math.max(3, i.valor / maxValor * 100) + "%",
+      height: "100%",
+      background: "var(--lilac)",
+      borderRadius: 6
+    }
+  })))))), React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      marginTop: 14,
+      lineHeight: 1.6
+    }
+  }, "Faturamento = pagamentos que você registrou na agenda no mês. Ticket médio = valor dos atendimentos concluídos ÷ quantidade de atendimentos concluídos. Faltas são os agendamentos marcados como \"Faltou\"."));
+}
 function ConfigTab({
   studio,
   updateStudio,
@@ -5838,6 +6756,8 @@ function ConfigTab({
   const [saving, setSaving] = useState(false);
   const [msgConf, setMsgConf] = useState(studio.msgConfirmacao || DEFAULT_MSG_CONFIRMACAO);
   const [msgLemb, setMsgLemb] = useState(studio.msgLembrete || DEFAULT_MSG_LEMBRETE);
+  const [msgAniv, setMsgAniv] = useState(studio.msgAniversario || DEFAULT_MSG_ANIVERSARIO);
+  const [msgSum, setMsgSum] = useState(studio.msgSumida || DEFAULT_MSG_SUMIDA);
   const [savingMsg, setSavingMsg] = useState(false);
   const saveMessages = async () => {
     setSavingMsg(true);
@@ -5850,6 +6770,15 @@ function ConfigTab({
         ...st,
         msgConfirmacao: msgConf.trim(),
         msgLembrete: msgLemb.trim()
+      }));
+      await DB.saveExtraTemplates(studio.id, {
+        msgAniversario: msgAniv.trim(),
+        msgSumida: msgSum.trim()
+      });
+      updateStudio(st => ({
+        ...st,
+        msgAniversario: msgAniv.trim(),
+        msgSumida: msgSum.trim()
       }));
       toast("Mensagens salvas");
     } catch (e) {
@@ -6440,10 +7369,70 @@ function ConfigTab({
   }, "+ ", v)), React.createElement("button", {
     className: "btn btn-ghost btn-sm",
     onClick: () => setMsgLemb(DEFAULT_MSG_LEMBRETE)
+  }, "Restaurar padrão")), React.createElement(Field, {
+    label: "Mensagem de parabéns (no dia do aniversário)"
+  }, React.createElement("textarea", {
+    rows: 3,
+    value: msgAniv,
+    onChange: e => setMsgAniv(e.target.value),
+    style: {
+      width: "100%",
+      resize: "vertical"
+    }
+  })), React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      marginBottom: 6
+    }
+  }, "Como vai aparecer: ", React.createElement("i", null, fillMessage(msgAniv, sampleVars))), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      marginBottom: 20
+    }
+  }, ["{nome}", "{studio}"].map(v => React.createElement("button", {
+    key: v,
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setMsgAniv(m => m + v)
+  }, "+ ", v)), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setMsgAniv(DEFAULT_MSG_ANIVERSARIO)
+  }, "Restaurar padrão")), React.createElement(Field, {
+    label: "Mensagem para clientes sumidas (sem agendar há mais de 30 dias)"
+  }, React.createElement("textarea", {
+    rows: 3,
+    value: msgSum,
+    onChange: e => setMsgSum(e.target.value),
+    style: {
+      width: "100%",
+      resize: "vertical"
+    }
+  })), React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      marginBottom: 6
+    }
+  }, "Como vai aparecer: ", React.createElement("i", null, fillMessage(msgSum, sampleVars))), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      marginBottom: 20
+    }
+  }, ["{nome}", "{studio}"].map(v => React.createElement("button", {
+    key: v,
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setMsgSum(m => m + v)
+  }, "+ ", v)), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setMsgSum(DEFAULT_MSG_SUMIDA)
   }, "Restaurar padrão")), React.createElement("button", {
     className: "btn btn-primary",
     onClick: saveMessages,
-    disabled: savingMsg || !msgConf.trim() || !msgLemb.trim(),
+    disabled: savingMsg || !msgConf.trim() || !msgLemb.trim() || !msgAniv.trim() || !msgSum.trim(),
     style: {
       opacity: savingMsg ? 0.7 : 1
     }
@@ -6832,6 +7821,10 @@ function StudioApp({
       onMenu: () => setMobileOpen(true)
     }),
     faturamento: React.createElement(PaymentsTab, {
+      studio: fullStudio,
+      onMenu: () => setMobileOpen(true)
+    }),
+    relatorio: React.createElement(ReportTab, {
       studio: fullStudio,
       onMenu: () => setMobileOpen(true)
     }),
