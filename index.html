@@ -753,7 +753,9 @@ function resumoPeriodo(studio, start, end) {
     if (p.appointmentId) porAppt[p.appointmentId] = (porAppt[p.appointmentId] || 0) + p.amount;
   });
   const incl = new Set();
+  const hoje = todayISO();
   const r = {
+    passadosAbertos: 0,
     concl: {
       qtd: 0,
       valor: 0,
@@ -786,6 +788,10 @@ function resumoPeriodo(studio, start, end) {
       return;
     }
     if (st !== "concluido" && st !== "confirmado" && st !== "pendente") return;
+    if (st !== "concluido" && g[0].date < hoje) {
+      r.passadosAbertos++;
+      return;
+    }
     g.forEach(x => incl.add(x.id));
     const V = round2(valorDoAtendimento(g, studio.services));
     let P = round2(g.reduce((sum, x) => sum + (porAppt[x.id] || 0), 0));
@@ -6666,9 +6672,15 @@ function PaymentsTab({
     style: {
       fontSize: 12.5,
       color: "var(--text-2)",
+      marginBottom: r.passadosAbertos > 0 ? 6 : 18
+    }
+  }, valido ? `Somando só os atendimentos de ${fmtDate(ini)} a ${fmtDate(fim)}.` : "Escolha as duas datas."), r.passadosAbertos > 0 && React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--gold)",
       marginBottom: 18
     }
-  }, valido ? `Somando só os atendimentos de ${fmtDate(ini)} a ${fmtDate(fim)}.` : "Escolha as duas datas."), React.createElement("div", {
+  }, r.passadosAbertos, " ", r.passadosAbertos === 1 ? "atendimento passado ainda está" : "atendimentos passados ainda estão", " como confirmado/pendente e não ", r.passadosAbertos === 1 ? "entra" : "entram", " na soma. Conclua ou cancele na Agenda."), React.createElement("div", {
     className: "card",
     style: {
       marginBottom: 14,
@@ -6870,7 +6882,7 @@ function PaymentsTab({
       marginTop: 14,
       lineHeight: 1.6
     }
-  }, "Previsto (confirmados e pendentes): ", r.prev.qtd, " ", r.prev.qtd === 1 ? "atendimento" : "atendimentos", " · ", fmtBRL(r.prev.valor), ". Total = já entrou + falta receber = concluídos + previsto", r.extras > 0 ? " + " + fmtBRL(r.extras) + " de pagamentos de cancelados/avulsos" : "", ".")), React.createElement("div", {
+  }, "Previsto (confirmados e pendentes de hoje em diante): ", r.prev.qtd, " ", r.prev.qtd === 1 ? "atendimento" : "atendimentos", " · ", fmtBRL(r.prev.valor), ". Falta receber = concluídos ainda não pagos + previsto. Total = já entrou + falta receber.", r.extras > 0 ? " O já entrou inclui " + fmtBRL(r.extras) + " de pagamentos avulsos ou de atendimentos cancelados." : "")), React.createElement("div", {
     className: "card",
     style: {
       padding: 20
@@ -6944,44 +6956,15 @@ function ReportTab({
     return `${MONTH_NAMES[m - 1]} de ${y}`;
   };
   const calc = x => {
-    const recebido = financeiroDoPeriodo(studio, x + "-01", lastDayOfMonthISO(x + "-01")).pago;
-    const grupos = agruparAtendimentos(studio.appointments.filter(a => a.date.slice(0, 7) === x && a.status !== "bloqueado"));
-    let concluidos = 0,
-      cancelados = 0,
-      faltas = 0,
-      valorConcluidos = 0,
-      pagantes = 0;
-    const porServico = {};
-    grupos.forEach(g => {
-      const st = g[0].status;
-      if (st === "cancelado") cancelados++;else if (st === "faltou") faltas++;else if (st === "concluido") {
-        concluidos++;
-        const vg = valorDoAtendimento(g, studio.services);
-        valorConcluidos += vg;
-        if (vg > 0) pagantes++;
-        g.forEach(r => {
-          const sv = studio.services.find(v => v.id === r.serviceId);
-          const nome = sv ? sv.name : "Serviço removido";
-          const valor = g.length === 1 && r.price != null ? Number(r.price) || 0 : sv?.price || 0;
-          if (!porServico[nome]) porServico[nome] = {
-            nome,
-            qtd: 0,
-            valor: 0
-          };
-          porServico[nome].qtd += 1;
-          porServico[nome].valor += valor;
-        });
-      }
-    });
-    const lista = Object.values(porServico).sort((p, q) => q.valor - p.valor || q.qtd - p.qtd);
+    const r = resumoPeriodo(studio, x + "-01", lastDayOfMonthISO(x + "-01"));
     return {
-      recebido,
-      concluidos,
-      cancelados,
-      faltas,
-      valorConcluidos,
-      lista,
-      ticket: pagantes ? valorConcluidos / pagantes : 0
+      recebido: r.pago,
+      concluidos: r.concl.qtd,
+      cancelados: r.canc,
+      faltas: r.faltas,
+      gratis: r.concl.gratis,
+      lista: r.servicos,
+      ticket: r.ticket
     };
   };
   const cur = calc(ym),
@@ -7160,7 +7143,7 @@ function ReportTab({
       marginTop: 14,
       lineHeight: 1.6
     }
-  }, "Faturamento = pagamentos dos atendimentos do mês (conta no mês do atendimento, não no dia em que foi marcado como pago). Atendimentos concluídos antes de dezembro/2026 contam como pagos automaticamente; de dezembro/2026 em diante só conta o que você marcar como pago. Ticket médio = valor dos atendimentos concluídos ÷ quantidade de atendimentos concluídos. Faltas são os agendamentos marcados como \"Faltou\"."));
+  }, "Faturamento = pagamentos dos atendimentos do mês (conta no mês do atendimento, não no dia em que foi marcado como pago). Atendimentos concluídos antes de dezembro/2026 contam como pagos automaticamente; de dezembro/2026 em diante só conta o que você marcar como pago. Ticket médio não inclui atendimentos grátis. Os números são os mesmos do Faturamento para o mês inteiro. Ticket médio = valor dos atendimentos concluídos ÷ quantidade de atendimentos concluídos. Faltas são os agendamentos marcados como \"Faltou\"."));
 }
 function ConfigTab({
   studio,
