@@ -886,10 +886,11 @@ const PAY_METHODS = [{
   label: "Dinheiro"
 }];
 function buildWhatsappLink(phone, message) {
-  message = stripEmoji(message);
+  message = String(message || "").normalize("NFC");
+  if (message.toWellFormed) message = message.toWellFormed();
   const digits = onlyDigits(phone);
   const withCountry = digits.length > 11 && digits.startsWith("55") ? digits : `55${digits}`;
-  return `https://api.whatsapp.com/send/?phone=${withCountry}&text=${encodeURIComponent(message)}&type=phone_number&app_absent=0`;
+  return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
 }
 const SUPPORT_WHATSAPP_LINK = buildWhatsappLink("5565981728010", "Oi! Vi a Buchiron Agenda e tenho uma dúvida.");
 function SupportWhatsappLink({
@@ -5164,7 +5165,7 @@ function SlotsExportModal({
         if (e && e.name === "AbortError") return;
       }
     }
-    window.open(`https://api.whatsapp.com/send/?text=${encodeURIComponent(stripEmoji(res.texto))}&type=custom_url&app_absent=0`, "_blank", "noopener");
+    window.open(`https://wa.me/?text=${encodeURIComponent(String(res.texto || "").normalize("NFC"))}`, "_blank", "noopener");
   };
   const copiar = async () => {
     try {
@@ -8885,7 +8886,7 @@ function ConfigTab({
   }), React.createElement("div", {
     style: {
       display: "grid",
-      gridTemplateColumns: "1fr",
+      gridTemplateColumns: "minmax(0, 1fr)",
       gap: 18,
       maxWidth: 560
     }
@@ -8993,14 +8994,18 @@ function ConfigTab({
     style: {
       display: "flex",
       flexDirection: "column",
-      gap: 8
+      gap: 8,
+      minWidth: 0,
+      maxWidth: "100%"
     }
   }, React.createElement("input", {
     type: "file",
     accept: "image/*",
     onChange: onLogoFile,
     style: {
-      fontSize: 13
+      fontSize: 13,
+      maxWidth: "100%",
+      minWidth: 0
     }
   }), logoUrl && React.createElement("button", {
     className: "btn btn-ghost btn-sm",
