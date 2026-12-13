@@ -2023,6 +2023,13 @@ function GlowRings() {
     }
   }));
 }
+const scrollToPlanos = () => {
+  const el = document.getElementById("planos");
+  if (el) el.scrollIntoView({
+    behavior: "smooth",
+    block: "start"
+  });
+};
 function NavBar({
   onLogin,
   onSignup
@@ -2110,7 +2117,7 @@ function NavBar({
     onClick: onLogin
   }, "Entrar"), React.createElement("button", {
     className: "btn btn-primary btn-sm",
-    onClick: onSignup
+    onClick: scrollToPlanos
   }, "Assinar agora"))));
 }
 function Hero({
@@ -2178,7 +2185,7 @@ function Hero({
       padding: "14px 28px",
       fontSize: 15.5
     },
-    onClick: onSignup
+    onClick: scrollToPlanos
   }, "Assinar agora ", React.createElement(Icon, {
     name: "arrowRight",
     size: 16
@@ -2523,6 +2530,7 @@ function PlansSection({
   return React.createElement("div", {
     id: "planos",
     style: {
+      scrollMarginTop: "calc(70px + var(--safe-top))",
       background: "var(--bg-1)",
       padding: "70px 0",
       borderTop: "1px solid var(--line)",
