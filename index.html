@@ -733,7 +733,7 @@ const fmtDM = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "";
 const diffDays = (a, b) => Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
 const AUTO_PAGO_INI = "2026-01-01";
 const AUTO_PAGO_ATE = "2026-12-01";
-const autoPagoAplica = (studio, date) => date >= AUTO_PAGO_INI && date < AUTO_PAGO_ATE && (studio.createdAt || "9999") < AUTO_PAGO_ATE;
+const autoPagoAplica = (studio, date) => date >= AUTO_PAGO_INI && date < AUTO_PAGO_ATE;
 const dataCompetencia = (p, apptById) => {
   const ap = p.appointmentId ? apptById.get(p.appointmentId) : null;
   return ap ? ap.date : p.paidAt;
@@ -893,6 +893,8 @@ function SupportWhatsappLink({
 }
 const DEFAULT_MSG_CONFIRMACAO = "Oi, {nome}! Confirmando seu horário de {servico} no dia {data} às {hora}. Te esperamos! \u2728";
 const DEFAULT_MSG_ANIVERSARIO = "Feliz aniversário, {nome}! Que seu dia seja maravilhoso. Com carinho, {studio} \u2728";
+const DEFAULT_MSG_HORARIOS = "Oi! Esses são os horários disponíveis \u2728";
+const DEFAULT_MSG_HORARIOS_FIM = "Me fala qual você quer que eu já reservo pra você.";
 const DEFAULT_MSG_SUMIDA = "Oi, {nome}, sentimos sua falta aqui no {studio}! Que tal agendar seu horário? \u2728";
 const DEFAULT_MSG_LEMBRETE = "Oi, {nome}! Passando para lembrar do seu horário de {servico} no dia {data} às {hora}. Pode confirmar sua presença? \u2728";
 function fillMessage(template, vars) {
@@ -970,6 +972,7 @@ function mapStudioRow(row, owner) {
     msgLembrete: row.msg_lembrete || "",
     msgAniversario: row.msg_aniversario || "",
     msgSumida: row.msg_sumida || "",
+    msgHorarios: row.msg_horarios || "",
     agendaLiberadaAte: row.agenda_liberada_ate || "",
     horario: row.horario_funcionamento || null,
     endereco: row.endereco || "",
@@ -1084,6 +1087,20 @@ const DB = {
     } = await supabaseClient.from("studios").select("msg_aniversario,msg_sumida").eq("id", studioId).limit(1);
     if (e2) throw e2;
     if (!data || !data[0] || (data[0].msg_aniversario || "") !== msgAniversario || (data[0].msg_sumida || "") !== msgSumida) throw new Error("O banco não gravou a alteração");
+  },
+  async saveMsgHorarios(studioId, texto) {
+    const {
+      error
+    } = await supabaseClient.from("studios").update({
+      msg_horarios: texto
+    }).eq("id", studioId);
+    if (error) throw error;
+    const {
+      data,
+      error: e2
+    } = await supabaseClient.from("studios").select("msg_horarios").eq("id", studioId).limit(1);
+    if (e2) throw e2;
+    if (!data || !data[0] || (data[0].msg_horarios || "") !== texto) throw new Error("O banco não gravou a alteração");
   },
   async saveAgendaLiberada(studioId, value) {
     const {
@@ -4621,7 +4638,7 @@ function ClientPaymentsTab({
       margin: "-8px 0 14px",
       lineHeight: 1.6
     }
-  }, "Cada pagamento aparece no dia do atendimento. ", startDate < AUTO_PAGO_ATE && (studio.createdAt || "9999") < AUTO_PAGO_ATE ? "Atendimentos de janeiro a novembro/2026 contam como concluídos e pagos automaticamente no Faturamento e no Relatório; esta lista mostra só os pagamentos que você registrou." : ""), list.length === 0 ? React.createElement(EmptyState, {
+  }, "Cada pagamento aparece no dia do atendimento. ", startDate < AUTO_PAGO_ATE ? "Atendimentos de janeiro a novembro/2026 contam como concluídos e pagos automaticamente no Faturamento e no Relatório; esta lista mostra só os pagamentos que você registrou." : ""), list.length === 0 ? React.createElement(EmptyState, {
     icon: "money",
     title: "Nenhum pagamento neste período",
     body: "Registre o que as clientes pagaram pelo botão acima ou pelo ícone de dinheiro em cada agendamento da agenda."
@@ -4699,6 +4716,345 @@ function ClientPaymentsTab({
     onClose: () => setModalOpen(false)
   }));
 }
+const WEEKDAY_FULL = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+const fmtHora = t => {
+  const [h, m] = t.split(":").map(Number);
+  return m ? `${h}h${String(m).padStart(2, "0")}` : `${h}h`;
+};
+function livresDoDia(studio, date, duration) {
+  const horario = getHorario(studio);
+  const wd = new Date(date + "T12:00:00").getDay();
+  if (!horario.dias.includes(wd)) return null;
+  const nowD = new Date();
+  const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+  const dayAppts = studio.appointments.filter(a => a.date === date && a.status !== "cancelado" && a.status !== "faltou");
+  const taken = t => {
+    const s0 = _toMin(t),
+      e0 = s0 + duration;
+    return dayAppts.some(a => {
+      const st = _toMin(a.time);
+      let en;
+      if (a.status === "bloqueado") {
+        const legacyDia = a.time === "08:00" && a.endTime === "18:00";
+        en = legacyDia ? 24 * 60 : a.endTime ? _toMin(a.endTime) : st + 30;
+        if (a.time === "00:00" && (a.endTime === "23:59" || a.endTime === "24:00")) en = 24 * 60;
+      } else {
+        const sv = studio.services.find(x => x.id === a.serviceId);
+        en = a.endTime ? _toMin(a.endTime) : st + (sv?.duration || 30);
+      }
+      if (en <= st) en = st + 30;
+      return s0 < en && e0 > st;
+    });
+  };
+  return buildSlots(horario, duration).filter(t => !(date === todayISO() && _toMin(t) <= nowMin)).filter(t => !taken(t));
+}
+function montarTextoHorarios(studio, ini, fim, duration, abertura, fecho) {
+  const libYM = studio.agendaLiberadaAte || "";
+  const curYM = todayISO().slice(0, 7);
+  const maxYM = libYM > curYM ? libYM : curYM;
+  const maxDate = lastDayOfMonthISO(maxYM + "-01");
+  const dias = [];
+  let foraLiberado = false;
+  for (let d = ini < todayISO() ? todayISO() : ini; d <= fim && dias.length < 62; d = addDays(d, 1)) {
+    if (d > maxDate) {
+      foraLiberado = true;
+      break;
+    }
+    const livres = livresDoDia(studio, d, duration);
+    if (livres === null) continue;
+    if (livres.length === 0) continue;
+    dias.push({
+      date: d,
+      livres
+    });
+  }
+  const linhas = dias.map(x => `${WEEKDAY_FULL[new Date(x.date + "T12:00:00").getDay()]} (${fmtDM(x.date)}): ${x.livres.map(fmtHora).join(", ")}`);
+  const texto = dias.length === 0 ? "" : [abertura, "", ...linhas, "", fecho].join("\n");
+  return {
+    dias,
+    linhas,
+    texto,
+    foraLiberado
+  };
+}
+function desenharImagemHorarios(studio, abertura, linhas, fecho) {
+  const W = 1080,
+    pad = 70,
+    lh = 56;
+  const c = document.createElement("canvas");
+  const ctx = c.getContext("2d");
+  const wrap = (txt, font, maxW) => {
+    ctx.font = font;
+    const out = [];
+    let cur = "";
+    String(txt).split(" ").forEach(w => {
+      const t = cur ? cur + " " + w : w;
+      if (ctx.measureText(t).width > maxW && cur) {
+        out.push(cur);
+        cur = w;
+      } else cur = t;
+    });
+    if (cur) out.push(cur);
+    return out;
+  };
+  const fAb = "600 40px Georgia, serif",
+    fLn = "34px system-ui, -apple-system, sans-serif",
+    fFim = "32px system-ui, -apple-system, sans-serif";
+  const ab = wrap(abertura, fAb, W - pad * 2);
+  const ls = [];
+  linhas.forEach(l => wrap(l, fLn, W - pad * 2 - 30).forEach((p, i) => ls.push({
+    t: p,
+    first: i === 0
+  })));
+  const fm = wrap(fecho, fFim, W - pad * 2);
+  const H = pad + 70 + ab.length * 54 + 30 + ls.length * lh + 50 + fm.length * 46 + pad;
+  c.width = W;
+  c.height = H;
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, "#1a1424");
+  g.addColorStop(1, "#0f0b16");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#c77dff";
+  ctx.fillRect(0, 0, W, 10);
+  let y = pad + 20;
+  ctx.fillStyle = "#e6c07b";
+  ctx.font = "600 30px system-ui, sans-serif";
+  ctx.fillText(String(studio.name || "").toUpperCase(), pad, y);
+  y += 60;
+  ctx.fillStyle = "#ffffff";
+  ctx.font = fAb;
+  ab.forEach(l => {
+    ctx.fillText(l, pad, y);
+    y += 54;
+  });
+  y += 20;
+  ls.forEach(l => {
+    ctx.font = fLn;
+    ctx.fillStyle = l.first ? "#f1eaf7" : "#b9aac7";
+    ctx.fillText(l.t, pad + (l.first ? 0 : 30), y);
+    y += lh;
+  });
+  y += 30;
+  ctx.fillStyle = "#c77dff";
+  ctx.font = fFim;
+  fm.forEach(l => {
+    ctx.fillText(l, pad, y);
+    y += 46;
+  });
+  return c;
+}
+function SlotsExportModal({
+  studio,
+  onClose
+}) {
+  const toast = useToast();
+  const hoje = todayISO();
+  const dow = new Date(hoje + "T12:00:00").getDay();
+  const segunda = addDays(hoje, dow === 0 ? -6 : 1 - dow);
+  const [ini, setIni] = useState(hoje);
+  const [fim, setFim] = useState(addDays(segunda, 6) < hoje ? hoje : addDays(segunda, 6));
+  const minDur = Math.min(...studio.services.filter(s => s.duration).map(s => s.duration), 600);
+  const [dur, setDur] = useState(minDur === 600 ? 30 : minDur);
+  const [abertura, setAbertura] = useState((studio.msgHorarios || DEFAULT_MSG_HORARIOS).replace(/\{studio\}/g, studio.name));
+  const fecho = DEFAULT_MSG_HORARIOS_FIM;
+  const valido = ini && fim && ini <= fim && diffDays(ini, fim) <= 61;
+  const res = valido ? montarTextoHorarios(studio, ini, fim, dur, abertura, fecho) : {
+    dias: [],
+    linhas: [],
+    texto: "",
+    foraLiberado: false
+  };
+  const durOpts = Array.from(new Set(studio.services.map(s => s.duration).filter(Boolean))).sort((a, b) => a - b);
+  const inputStyle = {
+    background: "var(--bg-2)",
+    border: "1px solid var(--line)",
+    borderRadius: 8,
+    padding: "8px 12px",
+    color: "var(--text-1)",
+    fontSize: 14
+  };
+  const lab = {
+    fontSize: 12,
+    color: "var(--text-2)",
+    display: "block",
+    marginBottom: 4
+  };
+  const preset = (a, b) => {
+    setIni(a < hoje ? hoje : a);
+    setFim(b);
+  };
+  const enviar = async () => {
+    if (!res.texto) return;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          text: res.texto
+        });
+        return;
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+      }
+    }
+    window.open(`https://api.whatsapp.com/send/?text=${encodeURIComponent(stripEmoji(res.texto))}&type=custom_url&app_absent=0`, "_blank", "noopener");
+  };
+  const copiar = async () => {
+    try {
+      await navigator.clipboard.writeText(res.texto);
+      toast("Texto copiado");
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = res.texto;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        toast("Texto copiado");
+      } catch (e2) {
+        toast("Não foi possível copiar", "error");
+      }
+      document.body.removeChild(ta);
+    }
+  };
+  const baixar = () => {
+    try {
+      const c = desenharImagemHorarios(studio, abertura, res.linhas, fecho);
+      c.toBlob(b => {
+        const u = URL.createObjectURL(b);
+        const a = document.createElement("a");
+        a.href = u;
+        a.download = "horarios-disponiveis.png";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(u), 2000);
+      }, "image/png");
+    } catch (e) {
+      console.error(e);
+      toast("Não foi possível gerar a imagem", "error");
+    }
+  };
+  return React.createElement(Modal, {
+    onClose: onClose
+  }, React.createElement(ModalHeader, {
+    title: "Exportar horários",
+    onClose: onClose
+  }), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap",
+      marginBottom: 12
+    }
+  }, React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => preset(hoje, hoje)
+  }, "Hoje"), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => preset(segunda, addDays(segunda, 6))
+  }, "Esta semana"), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => preset(addDays(segunda, 7), addDays(segunda, 13))
+  }, "Próxima semana")), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 12,
+      flexWrap: "wrap",
+      marginBottom: 12
+    }
+  }, React.createElement("div", null, React.createElement("label", {
+    style: lab
+  }, "De"), React.createElement("input", {
+    type: "date",
+    value: ini,
+    onChange: e => setIni(e.target.value),
+    style: inputStyle
+  })), React.createElement("div", null, React.createElement("label", {
+    style: lab
+  }, "Até"), React.createElement("input", {
+    type: "date",
+    value: fim,
+    onChange: e => setFim(e.target.value),
+    style: inputStyle
+  })), durOpts.length > 1 && React.createElement("div", null, React.createElement("label", {
+    style: lab
+  }, "Duração do serviço"), React.createElement("select", {
+    value: dur,
+    onChange: e => setDur(Number(e.target.value)),
+    style: inputStyle
+  }, durOpts.map(d => React.createElement("option", {
+    key: d,
+    value: d
+  }, d >= 60 ? `${Math.floor(d / 60)}h${d % 60 ? String(d % 60).padStart(2, "0") : ""}` : `${d} min`))))), React.createElement(Field, {
+    label: "Frase de abertura (você muda o padrão em Configurações)"
+  }, React.createElement("textarea", {
+    rows: 2,
+    value: abertura,
+    onChange: e => setAbertura(e.target.value),
+    style: {
+      width: "100%",
+      resize: "vertical"
+    }
+  })), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      margin: "4px 0 8px"
+    }
+  }, "Prévia do que vai ser enviado:"), React.createElement("div", {
+    style: {
+      background: "var(--bg-2)",
+      border: "1px solid var(--line)",
+      borderRadius: 10,
+      padding: 14,
+      fontSize: 14,
+      lineHeight: 1.6,
+      whiteSpace: "pre-wrap",
+      maxHeight: 260,
+      overflowY: "auto",
+      marginBottom: 12
+    }
+  }, !valido ? "Escolha as datas (no máximo 2 meses de uma vez)." : res.texto || "Não há horários livres neste período."), res.foraLiberado && React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--gold)",
+      marginBottom: 10
+    }
+  }, "Dias depois do mês liberado na agenda não entram."), React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      marginBottom: 14
+    }
+  }, "Só aparecem horários livres: dias fechados, horários ocupados ou bloqueados, almoço e horários que já passaram ficam de fora."), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap"
+    }
+  }, React.createElement("button", {
+    className: "btn btn-primary",
+    disabled: !res.texto,
+    onClick: enviar,
+    style: {
+      opacity: res.texto ? 1 : 0.5
+    }
+  }, "Enviar no WhatsApp"), React.createElement("button", {
+    className: "btn btn-ghost",
+    disabled: !res.texto,
+    onClick: copiar,
+    style: {
+      opacity: res.texto ? 1 : 0.5
+    }
+  }, "Copiar texto"), React.createElement("button", {
+    className: "btn btn-ghost",
+    disabled: !res.texto,
+    onClick: baixar,
+    style: {
+      opacity: res.texto ? 1 : 0.5
+    }
+  }, "Baixar imagem")));
+}
 function AgendaTab({
   studio,
   updateStudio,
@@ -4706,6 +5062,7 @@ function AgendaTab({
 }) {
   const toast = useToast();
   const [selectedDate, setSelectedDate] = useState(todayISO());
+  const [slotsModal, setSlotsModal] = useState(false);
   const [blockModal, setBlockModal] = useState(false);
   const [blockType, setBlockType] = useState("periodo");
   const [blockStart, setBlockStart] = useState("08:00");
@@ -5123,7 +5480,13 @@ function AgendaTab({
     }, React.createElement(Icon, {
       name: "shield",
       size: 15
-    }), " Bloquear horário"))
+    }), " Bloquear horário"), React.createElement("button", {
+      className: "btn btn-ghost btn-sm",
+      onClick: () => setSlotsModal(true)
+    }, React.createElement(Icon, {
+      name: "whatsapp",
+      size: 15
+    }), " Exportar horários"))
   }), (anivHoje.length > 0 || anivRecentes.length > 0) && React.createElement("div", {
     className: "card",
     style: {
@@ -5572,7 +5935,10 @@ function AgendaTab({
       name: "trash",
       size: 15
     }))));
-  })), blockModal && React.createElement(Modal, {
+  })), slotsModal && React.createElement(SlotsExportModal, {
+    studio: studio,
+    onClose: () => setSlotsModal(false)
+  }), blockModal && React.createElement(Modal, {
     onClose: () => setBlockModal(false)
   }, React.createElement(ModalHeader, {
     title: "Bloquear horário",
@@ -6952,25 +7318,24 @@ function BarChart({
 }) {
   const [sel, setSel] = useState(null);
   const max = Math.max(1, ...items.map(i => i.valor));
-  const dense = items.length > 12;
-  const passo = items.length > 24 ? 4 : dense ? 2 : 1;
-  const mostraValor = items.length <= 6;
+  const curto = v => v >= 1000 ? "R$ " + (v / 1000).toFixed(v >= 10000 ? 0 : 1).replace(".", ",") + "k" : "R$ " + Math.round(v);
+  const gap = items.length > 8 ? 5 : 10;
   return React.createElement("div", null, React.createElement("div", {
     style: {
       display: "flex",
       alignItems: "flex-end",
-      gap: dense ? 3 : 8,
-      height: 190,
+      gap,
+      height: 200,
       borderBottom: "1px solid var(--line)"
     }
   }, items.map((it, i) => {
     const on = sel === i;
-    const h = it.valor > 0 ? Math.max(4, it.valor / max * 150) : 2;
+    const h = it.valor > 0 ? Math.max(5, it.valor / max * 140) : 3;
+    const atual = i === highlight;
     return React.createElement("button", {
       key: i,
       type: "button",
       onClick: () => setSel(on ? null : i),
-      onMouseEnter: () => setSel(i),
       "aria-label": `${it.cheio}: ${fmtBRL(it.valor)}`,
       style: {
         flex: 1,
@@ -6987,28 +7352,28 @@ function BarChart({
       }
     }, React.createElement("span", {
       style: {
-        fontSize: 11,
-        color: "var(--text-1)",
-        marginBottom: 4,
-        whiteSpace: "nowrap",
-        opacity: on || mostraValor && it.valor > 0 ? 1 : 0
+        fontSize: items.length > 8 ? 10 : 12,
+        fontWeight: 600,
+        color: atual ? "var(--gold)" : "var(--text-1)",
+        marginBottom: 5,
+        whiteSpace: "nowrap"
       }
-    }, fmtBRL(it.valor).replace(/ /g, " ").replace(",00", "")), React.createElement("div", {
+    }, it.valor > 0 ? curto(it.valor) : ""), React.createElement("div", {
       style: {
         width: "100%",
-        maxWidth: 52,
+        maxWidth: 56,
         height: h,
-        borderRadius: "6px 6px 2px 2px",
-        background: i === highlight ? "var(--gold)" : "var(--lilac)",
-        opacity: sel == null || on ? 1 : 0.5,
+        borderRadius: "7px 7px 2px 2px",
+        background: atual ? "var(--gold)" : "var(--lilac)",
+        opacity: sel == null || on ? atual ? 1 : 0.8 : 0.4,
         transition: "height .25s ease, opacity .15s"
       }
     }));
   })), React.createElement("div", {
     style: {
       display: "flex",
-      gap: dense ? 3 : 8,
-      marginTop: 6
+      gap,
+      marginTop: 8
     }
   }, items.map((it, i) => React.createElement("span", {
     key: i,
@@ -7016,19 +7381,47 @@ function BarChart({
       flex: 1,
       minWidth: 0,
       textAlign: "center",
-      fontSize: 11,
+      fontSize: 12,
+      fontWeight: i === highlight ? 700 : 400,
       color: i === highlight ? "var(--gold)" : "var(--text-2)",
-      whiteSpace: "nowrap",
-      overflow: "visible"
+      whiteSpace: "nowrap"
     }
-  }, i % passo === 0 ? it.rotulo : ""))), React.createElement("p", {
+  }, it.rotulo))), React.createElement("div", {
     style: {
-      fontSize: 13,
+      display: "flex",
+      gap: 14,
       marginTop: 12,
+      fontSize: 12,
+      color: "var(--text-2)",
+      alignItems: "center",
+      flexWrap: "wrap"
+    }
+  }, React.createElement("span", null, React.createElement("span", {
+    style: {
+      display: "inline-block",
+      width: 10,
+      height: 10,
+      borderRadius: 3,
+      background: "var(--gold)",
+      marginRight: 6
+    }
+  }), "mês atual"), React.createElement("span", null, React.createElement("span", {
+    style: {
+      display: "inline-block",
+      width: 10,
+      height: 10,
+      borderRadius: 3,
+      background: "var(--lilac)",
+      marginRight: 6
+    }
+  }), "meses fechados")), React.createElement("p", {
+    style: {
+      fontSize: 13.5,
+      marginTop: 10,
       minHeight: 20,
       color: sel != null ? "var(--text-0)" : "var(--text-2)"
     }
-  }, sel != null ? React.createElement(React.Fragment, null, React.createElement("b", null, items[sel].cheio), ": ", fmtBRL(items[sel].valor)) : "Toque numa barra para ver o valor"));
+  }, sel != null ? React.createElement(React.Fragment, null, React.createElement("b", null, items[sel].cheio), ": ", fmtBRL(items[sel].valor)) : "Toque numa barra para ver o valor exato"));
 }
 function ReportTab({
   studio,
@@ -7091,29 +7484,18 @@ function ReportTab({
   let barras = [],
     destaque = -1;
   if (valido) {
-    const m0 = ini.slice(0, 7),
-      m1 = fim.slice(0, 7);
-    if (m0 === m1) {
-      for (let d = ini; d <= fim; d = addDays(d, 1)) {
-        barras.push({
-          rotulo: String(Number(d.slice(8))),
-          cheio: fmtDate(d),
-          valor: resumoPeriodo(studio, d, d).pago
-        });
-        if (d === hoje) destaque = barras.length - 1;
-      }
-    } else {
-      const cruzaAno = m0.slice(0, 4) !== m1.slice(0, 4);
-      for (let m = m0; m <= m1; m = shiftYm(m, 1)) {
-        const bi = m + "-01" > ini ? m + "-01" : ini,
-          bf = lastDayOfMonthISO(m + "-01") < fim ? lastDayOfMonthISO(m + "-01") : fim;
-        barras.push({
-          rotulo: MES_ABREV[Number(m.slice(5)) - 1] + (cruzaAno ? "/" + m.slice(2, 4) : ""),
-          cheio: labelMes(m),
-          valor: resumoPeriodo(studio, bi, bf).pago
-        });
-        if (m === mesAtual) destaque = barras.length - 1;
-      }
+    const m1 = modo === "mes" ? ym : fim.slice(0, 7);
+    const m0 = modo === "mes" ? shiftYm(ym, -5) : ini.slice(0, 7);
+    const cruzaAno = m0.slice(0, 4) !== m1.slice(0, 4);
+    for (let m = m0; m <= m1 && barras.length < 36; m = shiftYm(m, 1)) {
+      const bi = modo === "mes" || m + "-01" > ini ? m + "-01" : ini;
+      const bf = modo === "mes" ? lastDayOfMonthISO(m + "-01") : lastDayOfMonthISO(m + "-01") < fim ? lastDayOfMonthISO(m + "-01") : fim;
+      barras.push({
+        rotulo: MES_ABREV[Number(m.slice(5)) - 1].toLowerCase() + (cruzaAno ? "/" + m.slice(2, 4) : ""),
+        cheio: labelMes(m),
+        valor: resumoPeriodo(studio, bi, bf).pago
+      });
+      if (m === mesAtual) destaque = barras.length - 1;
     }
   }
   const semDados = !valido || r.pago === 0 && r.concl.qtd === 0 && r.canc === 0 && r.faltas === 0 && r.servicos.length === 0;
@@ -7298,13 +7680,13 @@ function ReportTab({
       fontWeight: 600,
       marginBottom: 4
     }
-  }, barras.length > 0 && ini.slice(0, 7) === fim.slice(0, 7) ? "Faturamento por dia" : "Faturamento por mês"), React.createElement("p", {
+  }, "Faturamento por mês"), React.createElement("p", {
     style: {
       fontSize: 12.5,
       color: "var(--text-2)",
       marginBottom: 14
     }
-  }, "Valor pago em cada ", ini.slice(0, 7) === fim.slice(0, 7) ? "dia" : "mês", "; a soma das barras é ", fmtBRL(r.pago), ". ", ini.slice(0, 7) === fim.slice(0, 7) ? "Hoje" : "Mês atual", " em dourado."), React.createElement(BarChart, {
+  }, modo === "mes" ? `Os 6 meses até ${labelMes(ym)}; o card acima mostra só ${labelMes(ym)}.` : `Valor pago em cada mês do período; a soma das barras é ${fmtBRL(r.pago)}.`), React.createElement(BarChart, {
     items: barras,
     highlight: destaque
   })), React.createElement("div", {
@@ -7457,7 +7839,13 @@ function ReportTab({
       color: "var(--text-2)",
       fontSize: 12.5
     }
-  }, "· ", i.qtd, " ", i.qtd === 1 ? "atendimento" : "atendimentos")), React.createElement("b", null, fmtBRL(i.valor))), React.createElement("div", {
+  }, "· ", i.qtd, " ", i.qtd === 1 ? "atendimento" : "atendimentos")), React.createElement("b", null, fmtBRL(i.valor), r.concl.valor > 0 ? React.createElement("span", {
+    style: {
+      color: "var(--text-2)",
+      fontWeight: 400,
+      fontSize: 12.5
+    }
+  }, " · ", Math.round(i.valor / r.concl.valor * 100), "%") : null)), React.createElement("div", {
     style: {
       height: 8,
       background: "var(--bg-2)",
@@ -7493,6 +7881,7 @@ function ConfigTab({
   const [msgLemb, setMsgLemb] = useState(studio.msgLembrete || DEFAULT_MSG_LEMBRETE);
   const [msgAniv, setMsgAniv] = useState(studio.msgAniversario || DEFAULT_MSG_ANIVERSARIO);
   const [msgSum, setMsgSum] = useState(studio.msgSumida || DEFAULT_MSG_SUMIDA);
+  const [msgHor, setMsgHor] = useState(studio.msgHorarios || DEFAULT_MSG_HORARIOS);
   const [savingMsg, setSavingMsg] = useState(false);
   const saveMessages = async () => {
     setSavingMsg(true);
@@ -7515,6 +7904,18 @@ function ConfigTab({
         msgAniversario: msgAniv.trim(),
         msgSumida: msgSum.trim()
       }));
+      try {
+        await DB.saveMsgHorarios(studio.id, msgHor.trim());
+        updateStudio(st => ({
+          ...st,
+          msgHorarios: msgHor.trim()
+        }));
+      } catch (e2) {
+        console.error(e2);
+        toast("As outras mensagens foram salvas, mas a frase dos horários não: falta rodar o arquivo sql18 no Supabase.", "error");
+        setSavingMsg(false);
+        return;
+      }
       toast("Mensagens salvas");
     } catch (e) {
       console.error(e);
@@ -8164,10 +8565,40 @@ function ConfigTab({
   }, "+ ", v)), React.createElement("button", {
     className: "btn btn-ghost btn-sm",
     onClick: () => setMsgSum(DEFAULT_MSG_SUMIDA)
+  }, "Restaurar padrão")), React.createElement(Field, {
+    label: "Frase de abertura ao enviar horários disponíveis (botão Exportar horários da Agenda)"
+  }, React.createElement("textarea", {
+    rows: 2,
+    value: msgHor,
+    onChange: e => setMsgHor(e.target.value),
+    style: {
+      width: "100%",
+      resize: "vertical"
+    }
+  })), React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "var(--text-2)",
+      marginBottom: 6
+    }
+  }, "Como vai aparecer: ", React.createElement("i", null, fillMessage(msgHor, sampleVars))), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      marginBottom: 20
+    }
+  }, ["{studio}"].map(v => React.createElement("button", {
+    key: v,
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setMsgHor(m => m + v)
+  }, "+ ", v)), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setMsgHor(DEFAULT_MSG_HORARIOS)
   }, "Restaurar padrão")), React.createElement("button", {
     className: "btn btn-primary",
     onClick: saveMessages,
-    disabled: savingMsg || !msgConf.trim() || !msgLemb.trim() || !msgAniv.trim() || !msgSum.trim(),
+    disabled: savingMsg || !msgHor.trim() || !msgConf.trim() || !msgLemb.trim() || !msgAniv.trim() || !msgSum.trim(),
     style: {
       opacity: savingMsg ? 0.7 : 1
     }
