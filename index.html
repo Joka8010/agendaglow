@@ -5165,7 +5165,13 @@ function SlotsExportModal({
         if (e && e.name === "AbortError") return;
       }
     }
-    window.open(`https://wa.me/?text=${encodeURIComponent(String(res.texto || "").normalize("NFC"))}`, "_blank", "noopener");
+    const txt = encodeURIComponent(String(res.texto || "").normalize("NFC"));
+    const celular = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
+    if (celular) {
+      window.location.href = `whatsapp://send?text=${txt}`;
+      return;
+    }
+    window.open(`https://web.whatsapp.com/send?text=${txt}`, "_blank", "noopener");
   };
   const copiar = async () => {
     try {
