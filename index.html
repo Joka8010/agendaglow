@@ -2354,13 +2354,13 @@ function FeaturesSection() {
       fontWeight: 500,
       marginBottom: 12
     }
-  }, "Feito pra quem vive de agenda cheia"), React.createElement("p", {
+  }, "Chega de caderno e de horário perdido no WhatsApp"), React.createElement("p", {
     style: {
       color: "var(--text-1)",
-      maxWidth: 520,
+      maxWidth: 560,
       margin: "0 auto"
     }
-  }, "Sem planilha, sem caderninho, sem cliente que esquece do horário.")), React.createElement("div", {
+  }, "Tudo que você faz no papel e na mão, num só lugar, com mensagem pronta pra cada situação.")), React.createElement("div", {
     style: {
       display: "grid",
       gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
@@ -2368,37 +2368,53 @@ function FeaturesSection() {
       marginBottom: 56
     }
   }, React.createElement(Feature, {
-    icon: "whatsapp",
-    title: "WhatsApp do cliente sempre à mão",
-    body: "Número salvo no cadastro de cada cliente, pronto pra você confirmar o horário com um toque."
+    icon: "bell",
+    title: "Lembrete um dia antes",
+    body: "Cliente esquece e você perde o horário. Com um toque, abre o WhatsApp dela com o lembrete pronto. Menos faltas."
   }), React.createElement(Feature, {
-    icon: "calendar",
-    title: "Link de agendamento próprio",
-    body: "Compartilhe seu link no Instagram e na bio. O cliente escolhe o horário sozinho, 24h por dia."
+    icon: "whatsapp",
+    title: "Horários livres no WhatsApp",
+    body: "Mande os horários vagos da semana de uma vez. A cliente escolhe e responde, sem ficar digitando um por um."
+  }), React.createElement(Feature, {
+    icon: "link",
+    title: "Link de agendamento com a sua marca",
+    body: "Coloque no Instagram. A cliente agenda sozinha, 24h por dia, e vê o nome do seu studio, não o nosso."
+  }), React.createElement(Feature, {
+    icon: "chart",
+    title: "Faturamento sem conta na mão",
+    body: "Quanto entrou no mês, gráfico mês a mês, ticket médio e quanto cada serviço rende. Fim da calculadora."
+  }), React.createElement(Feature, {
+    icon: "users",
+    title: "Clientes sumidas",
+    body: "Veja quem não volta há mais de 30 dias e chame no WhatsApp com um botão. Cliente parada é dinheiro parado."
+  }), React.createElement(Feature, {
+    icon: "sparkle",
+    title: "Aniversário da cliente",
+    body: "No dia, aparece o aviso com a mensagem de parabéns pronta. Um carinho que faz ela voltar."
+  }), React.createElement(Feature, {
+    icon: "user",
+    title: "Ficha completa da cliente",
+    body: "Histórico de atendimentos, total gasto e observações (alergia, cor preferida). Nada mais na memória ou no caderno."
+  }), React.createElement(Feature, {
+    icon: "star",
+    title: "Atendimento grátis do cartão fidelidade",
+    body: "Marque o atendimento grátis sem bagunçar o faturamento nem o ticket médio. Tudo certinho."
   }), React.createElement(Feature, {
     icon: "money",
     title: "Histórico de pagamentos",
-    body: "Veja tudo o que já recebeu, organizado por cliente e por data, sem precisar de outro app."
-  }), React.createElement(Feature, {
-    icon: "users",
-    title: "Cadastro de clientes",
-    body: "Telefone, histórico de visitas e serviços preferidos, tudo num só lugar."
-  }), React.createElement(Feature, {
-    icon: "building",
-    title: "Sua marca, seu nome",
-    body: "Coloque o nome do seu studio na sua agenda. Seus clientes veem sua marca, não a nossa."
+    body: "Veja tudo o que já recebeu, por cliente e por data, sem precisar de outro app."
   }), React.createElement(Feature, {
     icon: "shield",
     title: "Acesso seguro de qualquer lugar",
-    body: "Funciona no celular ou computador, sem precisar instalar nada."
+    body: "Funciona no celular ou computador, sem instalar nada."
   })), React.createElement("div", {
     className: "card",
     style: {
       display: "grid",
-      gridTemplateColumns: "1.1fr 1fr",
-      gap: 36,
+      gridTemplateColumns: "repeat(auto-fit, minmax(270px, 1fr))",
+      gap: 28,
       alignItems: "center",
-      padding: 40
+      padding: "clamp(20px, 4vw, 40px)"
     }
   }, React.createElement("div", null, React.createElement("p", {
     className: "badge badge-lilac",
@@ -2506,7 +2522,7 @@ function PlanCard({
       flexDirection: "column",
       gap: 11
     }
-  }, ["Agendamentos ilimitados", "WhatsApp do cliente sempre visível", "Histórico completo de pagamentos", "Link de agendamento personalizado", "Cadastro ilimitado de clientes", "Suporte por WhatsApp"].map((f, i) => React.createElement("div", {
+  }, ["Agendamentos ilimitados", "Lembretes e mensagens prontas no WhatsApp", "Exportar horários livres pro WhatsApp", "Faturamento e relatório com gráficos", "Clientes sumidas e aniversários", "Ficha completa da cliente", "Link de agendamento com a sua marca", "Cadastro ilimitado de clientes", "Suporte por WhatsApp"].map((f, i) => React.createElement("div", {
     key: i,
     style: {
       display: "flex",
