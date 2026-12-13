@@ -245,7 +245,7 @@ if ('serviceWorker' in navigator) {
   .modal-backdrop{
     position:fixed; inset:0; background:rgba(8,6,10,0.7);
     display:flex; align-items:center; justify-content:center;
-    z-index:998; padding:20px; backdrop-filter: blur(4px);
+    z-index:998; padding:20px; padding-top:calc(20px + env(safe-area-inset-top)); padding-bottom:calc(20px + env(safe-area-inset-bottom)); backdrop-filter: blur(4px);
   }
   .modal{
     background: var(--bg-card); border:1px solid var(--line-strong);
@@ -2032,7 +2032,8 @@ function NavBar({
       zIndex: 50,
       background: "rgba(15,13,18,0.78)",
       backdropFilter: "blur(14px)",
-      borderBottom: "1px solid var(--line)"
+      borderBottom: "1px solid var(--line)",
+      paddingTop: "env(safe-area-inset-top)"
     }
   }, React.createElement("div", {
     className: "container",
@@ -2831,6 +2832,7 @@ function AuthShell({
       alignItems: "center",
       justifyContent: "center",
       padding: 24,
+      paddingTop: "calc(24px + env(safe-area-inset-top))",
       position: "relative"
     }
   }, React.createElement("div", {
@@ -2856,7 +2858,7 @@ function AuthShell({
     className: "btn btn-ghost btn-sm",
     style: {
       position: "absolute",
-      top: 24,
+      top: "calc(24px + env(safe-area-inset-top))",
       left: 24,
       zIndex: 2
     }
@@ -3553,6 +3555,7 @@ function StudioSidebar({
       left: 0,
       zIndex: 40,
       overflowY: "auto",
+      paddingTop: "calc(20px + env(safe-area-inset-top))",
       paddingBottom: "calc(20px + env(safe-area-inset-bottom))",
       transform: mobileOpen ? "translateX(0)" : undefined,
       transition: "transform .2s ease"
@@ -9024,7 +9027,8 @@ function StudioApp({
         minHeight: "100vh",
         alignItems: "center",
         justifyContent: "center",
-        padding: 24
+        padding: 24,
+        paddingTop: "calc(24px + env(safe-area-inset-top))"
       }
     }, React.createElement("div", {
       style: {
@@ -9181,6 +9185,7 @@ function AdminSidebar({
       left: 0,
       zIndex: 40,
       overflowY: "auto",
+      paddingTop: "calc(20px + env(safe-area-inset-top))",
       paddingBottom: "calc(20px + env(safe-area-inset-bottom))",
       transform: mobileOpen ? "translateX(0)" : undefined,
       transition: "transform .2s ease"
@@ -10346,7 +10351,8 @@ function PublicBookingPage({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: 24
+        padding: 24,
+        paddingTop: "calc(24px + env(safe-area-inset-top))"
       }
     }, React.createElement(EmptyState, {
       icon: "alertTriangle",
@@ -10449,7 +10455,8 @@ function PublicBookingPage({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: 24
+        padding: 24,
+        paddingTop: "calc(24px + env(safe-area-inset-top))"
       }
     }, React.createElement("div", {
       className: "card",
@@ -10495,7 +10502,7 @@ function PublicBookingPage({
   return React.createElement("div", {
     style: {
       minHeight: "100vh",
-      padding: "0 0 60px"
+      padding: "env(safe-area-inset-top) 0 60px"
     }
   }, React.createElement("div", {
     style: {
