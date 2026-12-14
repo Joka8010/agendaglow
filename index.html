@@ -4070,8 +4070,9 @@ function MonthCalendar({
   const days = getMonthDays(curMonth);
   const weekDays = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
   const apptByDay = {};
+  const blockByDay = {};
   appointments.forEach(a => {
-    apptByDay[a.date] = (apptByDay[a.date] || 0) + 1;
+    if (a.status === "bloqueado") blockByDay[a.date] = true;else if (a.status !== "cancelado" && a.status !== "faltou") apptByDay[a.date] = (apptByDay[a.date] || 0) + 1;
   });
   return React.createElement("div", {
     className: "card",
@@ -4125,7 +4126,7 @@ function MonthCalendar({
     key: d,
     style: {
       textAlign: "center",
-      fontSize: 10.5,
+      fontSize: 11.5,
       color: "var(--text-2)",
       fontWeight: 600,
       padding: "3px 0"
@@ -4134,7 +4135,7 @@ function MonthCalendar({
     style: {
       display: "grid",
       gridTemplateColumns: "repeat(7,1fr)",
-      gap: 2
+      gap: 4
     }
   }, days.map((iso, i) => {
     if (!iso) return React.createElement("div", {
@@ -4142,7 +4143,8 @@ function MonthCalendar({
     });
     const isSel = iso === selectedDate,
       isToday = iso === today,
-      count = apptByDay[iso] || 0;
+      count = apptByDay[iso] || 0,
+      bloq = !!blockByDay[iso];
     return React.createElement("button", {
       key: iso,
       onClick: () => onSelect(iso),
@@ -4152,23 +4154,23 @@ function MonthCalendar({
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: 8,
-        fontSize: 12.5,
+        borderRadius: 10,
+        fontSize: 14,
         fontWeight: isToday ? 700 : 500,
         cursor: "pointer",
         border: "1px solid transparent",
-        background: isSel ? "rgba(199,125,255,0.14)" : "transparent",
-        borderColor: isSel ? "var(--lilac)" : "transparent",
+        background: isSel ? "rgba(199,125,255,0.18)" : count > 0 ? "rgba(199,125,255,0.06)" : "transparent",
+        borderColor: isSel ? "var(--lilac)" : isToday ? "var(--text-2)" : "transparent",
         color: isSel ? "var(--lilac)" : isToday ? "var(--text-0)" : "var(--text-1)",
         transition: "all .15s ease"
       }
-    }, iso.slice(8, 10), count > 0 && React.createElement("div", {
+    }, iso.slice(8, 10), (count > 0 || bloq) && React.createElement("div", {
       style: {
-        width: 4,
-        height: 4,
+        width: 5,
+        height: 5,
         borderRadius: "50%",
-        background: "var(--lilac)",
-        marginTop: 1
+        background: count > 0 ? "var(--lilac)" : "var(--danger)",
+        marginTop: 2
       }
     }));
   })), React.createElement("div", {
@@ -5388,6 +5390,63 @@ function SlotsExportModal({
     }
   }, "Baixar imagem")));
 }
+function FaixaRecolhivel({
+  titulo,
+  cor,
+  fundo,
+  borda,
+  aberto,
+  onToggle,
+  children
+}) {
+  return React.createElement("div", {
+    style: {
+      marginBottom: 12,
+      borderRadius: 14,
+      border: "1px solid " + borda,
+      background: fundo,
+      overflow: "hidden"
+    }
+  }, React.createElement("button", {
+    type: "button",
+    onClick: onToggle,
+    "aria-expanded": aberto,
+    style: {
+      width: "100%",
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      padding: "12px 14px",
+      background: "transparent",
+      border: "none",
+      color: "var(--text-0)",
+      cursor: "pointer",
+      textAlign: "left",
+      fontSize: 14.5,
+      fontWeight: 600,
+      minHeight: 48
+    }
+  }, React.createElement("span", {
+    style: {
+      flex: 1,
+      minWidth: 0
+    }
+  }, titulo), React.createElement("span", {
+    style: {
+      display: "flex",
+      color: cor,
+      transition: "transform .2s ease",
+      transform: aberto ? "rotate(180deg)" : "none"
+    }
+  }, React.createElement(Icon, {
+    name: "chevronDown",
+    size: 18
+  }))), aberto && React.createElement("div", {
+    style: {
+      padding: "0 12px 12px"
+    }
+  }, children));
+}
 function AgendaTab({
   studio,
   updateStudio,
@@ -5447,6 +5506,18 @@ function AgendaTab({
   const dayRowsOf = a => a.groupId && a.status !== "bloqueado" ? dayAppts.filter(x => x.groupId === a.groupId && x.status !== "bloqueado") : [a];
   const dayItems = dayAppts.filter((a, i) => a.status === "bloqueado" || !a.groupId || dayAppts.findIndex(x => x.groupId === a.groupId && x.status !== "bloqueado") === i);
   const pendingAppts = studio.appointments.filter(a => a.status === "pendente" && !autoPagoAplica(studio, a.date)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const [abrirLemb, setAbrirLemb] = useState(false);
+  const [abrirPend, setAbrirPend] = useState(false);
+  const gruposHoje = agruparAtendimentos(studio.appointments.filter(a => a.date === todayISO() && (a.status === "confirmado" || a.status === "concluido")));
+  const resumoHoje = {
+    qtd: gruposHoje.length,
+    valor: round2(gruposHoje.reduce((sum, g) => sum + valorDoAtendimento(g, studio.services), 0))
+  };
+  const primeiroNome = (studio.owner && studio.owner.name || "").trim().split(/\s+/)[0] || studio.name || "";
+  const dataHojeTxt = (() => {
+    const t = fmtDateLong(todayISO());
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  })();
   const getClient = id => studio.clients.find(c => c.id === id);
   const getService = id => studio.services.find(s => s.id === id);
   const [, setLembrados] = useState(0);
@@ -5810,38 +5881,222 @@ function AgendaTab({
       toast("Não foi possível recusar: " + (e.message || "tente novamente"), "error");
     }
   };
-  return React.createElement("div", null, React.createElement(TopBar, {
-    title: "Agenda",
-    onMenu: onMenu,
-    right: React.createElement(React.Fragment, null, React.createElement("button", {
-      className: "btn btn-primary btn-sm",
-      onClick: () => {
-        setEditing(null);
-        setModalOpen(true);
+  return React.createElement("div", null, React.createElement("div", {
+    className: "topbar-row",
+    style: {
+      display: "flex",
+      alignItems: "flex-start",
+      gap: 12,
+      marginBottom: 14
+    }
+  }, React.createElement("button", {
+    className: "menu-toggle btn btn-ghost btn-sm",
+    onClick: onMenu,
+    style: {
+      display: "none",
+      padding: 8,
+      flexShrink: 0
+    },
+    "aria-label": "Abrir menu"
+  }, React.createElement(Icon, {
+    name: "menu",
+    size: 18
+  })), React.createElement("div", {
+    style: {
+      minWidth: 0
+    }
+  }, React.createElement("h1", {
+    className: "serif topbar-title",
+    style: {
+      fontSize: 25,
+      fontWeight: 500,
+      lineHeight: 1.25
+    }
+  }, "Olá, ", primeiroNome, " 👋"), React.createElement("p", {
+    style: {
+      fontSize: 13.5,
+      color: "var(--text-2)",
+      marginTop: 2
+    }
+  }, dataHojeTxt))), React.createElement("div", {
+    className: "card",
+    style: {
+      padding: "14px 16px",
+      marginBottom: 12,
+      background: "rgba(199,125,255,0.08)",
+      border: "1px solid rgba(199,125,255,0.25)"
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 15,
+      fontWeight: 600
+    }
+  }, resumoHoje.qtd === 0 ? "Nenhum cliente hoje" : `${resumoHoje.qtd} cliente${resumoHoje.qtd > 1 ? "s" : ""} hoje · ${fmtBRL(resumoHoje.valor)} previstos`)), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap",
+      marginBottom: 16
+    }
+  }, React.createElement("button", {
+    className: "btn btn-primary btn-sm",
+    style: {
+      flex: "1 1 100%",
+      justifyContent: "center",
+      padding: "11px 14px"
+    },
+    onClick: () => {
+      setEditing(null);
+      setModalOpen(true);
+    }
+  }, React.createElement(Icon, {
+    name: "plus",
+    size: 15
+  }), " Novo agendamento"), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    style: {
+      flex: "1 1 140px",
+      justifyContent: "center",
+      color: "var(--danger)"
+    },
+    onClick: () => {
+      setBlockDate(selectedDate || todayISO());
+      setBlockModal(true);
+    }
+  }, React.createElement(Icon, {
+    name: "shield",
+    size: 15
+  }), " Bloquear horário"), React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    style: {
+      flex: "1 1 140px",
+      justifyContent: "center"
+    },
+    onClick: () => setSlotsModal(true)
+  }, React.createElement(Icon, {
+    name: "whatsapp",
+    size: 15
+  }), " Exportar horários")), tomorrowAppts.length > 0 && React.createElement(FaixaRecolhivel, {
+    aberto: abrirLemb,
+    onToggle: () => setAbrirLemb(v => !v),
+    cor: "var(--success)",
+    fundo: "rgba(37,211,102,0.05)",
+    borda: "rgba(37,211,102,0.3)",
+    titulo: `🔔 Lembretes de amanhã (${lembretesPendentes === 0 ? "todos enviados" : lembretesPendentes + " para enviar"})`
+  }, React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginBottom: 12
+    }
+  }, "Um toque abre o WhatsApp da cliente com a mensagem pronta. Você só aperta enviar."), React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 10
+    }
+  }, tomorrowAppts.map(a => {
+    const client = getClient(a.clientId);
+    const link = reminderFor(a);
+    const key = a.groupId || a.id;
+    const estadoL = estadoLembrete(a);
+    const enviado = estadoL === "enviado";
+    return React.createElement("div", {
+      key: key,
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        flexWrap: "wrap",
+        padding: 10,
+        background: "var(--bg-1)",
+        borderRadius: 8
       }
-    }, React.createElement(Icon, {
-      name: "plus",
-      size: 15
-    }), " Novo agendamento"), React.createElement("button", {
+    }, React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 160
+      }
+    }, React.createElement("p", {
+      style: {
+        fontWeight: 600,
+        fontSize: 14
+      }
+    }, client?.name || "Cliente"), React.createElement("p", {
+      style: {
+        fontSize: 12.5,
+        color: "var(--text-2)"
+      }
+    }, a.time, " · ", serviceNamesFor(a)), hasCombo(a) && React.createElement("span", {
+      className: "badge badge-lilac",
+      style: {
+        marginTop: 6
+      }
+    }, "Serviços combinados")), link ? React.createElement("a", {
+      className: enviado ? "btn btn-ghost btn-sm" : "btn btn-primary btn-sm",
+      href: link,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      onClick: () => marcarLembrado(a)
+    }, enviado ? "Enviado ✓ (enviar de novo)" : estadoL === "aberto" ? "Aberto, aguardando envio (abrir de novo)" : "Lembrar no WhatsApp") : React.createElement("span", {
+      style: {
+        fontSize: 12.5,
+        color: "var(--text-2)"
+      }
+    }, "Sem WhatsApp cadastrado"));
+  }))), pendingAppts.length > 0 && React.createElement(FaixaRecolhivel, {
+    aberto: abrirPend,
+    onToggle: () => setAbrirPend(v => !v),
+    cor: "#f0b429",
+    fundo: "rgba(240,180,41,0.06)",
+    borda: "rgba(240,180,41,0.35)",
+    titulo: `⏳ Aguardando aprovação (${pendingAppts.length})`
+  }, React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 10
+    }
+  }, pendingAppts.map(a => {
+    const client = getClient(a.clientId),
+      service = getService(a.serviceId);
+    return React.createElement("div", {
+      key: a.id,
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        flexWrap: "wrap",
+        padding: 10,
+        background: "var(--bg-1)",
+        borderRadius: 8
+      }
+    }, React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 160
+      }
+    }, React.createElement("p", {
+      style: {
+        fontWeight: 600,
+        fontSize: 14
+      }
+    }, client?.name || "Cliente"), React.createElement("p", {
+      style: {
+        fontSize: 12.5,
+        color: "var(--text-2)"
+      }
+    }, service?.name, " · ", fmtDate(a.date), " às ", a.time)), React.createElement("button", {
+      className: "btn btn-primary btn-sm",
+      onClick: () => acceptAndOffer(a)
+    }, "Aceitar"), React.createElement("button", {
       className: "btn btn-ghost btn-sm",
-      onClick: () => {
-        setBlockDate(selectedDate || todayISO());
-        setBlockModal(true);
-      },
       style: {
         color: "var(--danger)"
-      }
-    }, React.createElement(Icon, {
-      name: "shield",
-      size: 15
-    }), " Bloquear horário"), React.createElement("button", {
-      className: "btn btn-ghost btn-sm",
-      onClick: () => setSlotsModal(true)
-    }, React.createElement(Icon, {
-      name: "whatsapp",
-      size: 15
-    }), " Exportar horários"))
-  }), (anivHoje.length > 0 || anivRecentes.length > 0) && React.createElement("div", {
+      },
+      onClick: () => rejectAppt(a.id)
+    }, "Recusar"));
+  }))), (anivHoje.length > 0 || anivRecentes.length > 0) && React.createElement("div", {
     className: "card",
     style: {
       marginBottom: 20,
@@ -5903,159 +6158,7 @@ function AgendaTab({
   }, "Sem WhatsApp")), !x.feito && React.createElement("button", {
     className: "btn btn-ghost btn-sm",
     onClick: () => marcarParabens(x.c, x.ano)
-  }, "Marcar como parabenizada"))))), pendingAppts.length > 0 && React.createElement("div", {
-    className: "card",
-    style: {
-      marginBottom: 20,
-      border: "1px solid rgba(240,180,41,0.35)",
-      background: "rgba(240,180,41,0.06)"
-    }
-  }, React.createElement("p", {
-    style: {
-      fontWeight: 600,
-      fontSize: 14.5,
-      marginBottom: 14,
-      display: "flex",
-      alignItems: "center",
-      gap: 8
-    }
-  }, React.createElement(Icon, {
-    name: "clock",
-    size: 16,
-    style: {
-      color: "#f0b429"
-    }
-  }), pendingAppts.length, " agendamento", pendingAppts.length > 1 ? "s" : "", " aguardando aprovação"), React.createElement("div", {
-    style: {
-      display: "flex",
-      flexDirection: "column",
-      gap: 10
-    }
-  }, pendingAppts.map(a => {
-    const client = getClient(a.clientId),
-      service = getService(a.serviceId);
-    return React.createElement("div", {
-      key: a.id,
-      style: {
-        display: "flex",
-        alignItems: "center",
-        gap: 12,
-        flexWrap: "wrap",
-        padding: 10,
-        background: "var(--bg-1)",
-        borderRadius: 8
-      }
-    }, React.createElement("div", {
-      style: {
-        flex: 1,
-        minWidth: 160
-      }
-    }, React.createElement("p", {
-      style: {
-        fontWeight: 600,
-        fontSize: 14
-      }
-    }, client?.name || "Cliente"), React.createElement("p", {
-      style: {
-        fontSize: 12.5,
-        color: "var(--text-2)"
-      }
-    }, service?.name, " · ", fmtDate(a.date), " às ", a.time)), React.createElement("button", {
-      className: "btn btn-primary btn-sm",
-      onClick: () => acceptAndOffer(a)
-    }, "Aceitar"), React.createElement("button", {
-      className: "btn btn-ghost btn-sm",
-      style: {
-        color: "var(--danger)"
-      },
-      onClick: () => rejectAppt(a.id)
-    }, "Recusar"));
-  }))), tomorrowAppts.length > 0 && React.createElement("div", {
-    className: "card",
-    style: {
-      marginBottom: 20,
-      border: "1px solid rgba(37,211,102,0.3)",
-      background: "rgba(37,211,102,0.05)"
-    }
-  }, React.createElement("p", {
-    style: {
-      fontWeight: 600,
-      fontSize: 14.5,
-      marginBottom: 6,
-      display: "flex",
-      alignItems: "center",
-      gap: 8
-    }
-  }, React.createElement("span", {
-    style: {
-      color: "var(--success)",
-      display: "flex"
-    }
-  }, React.createElement(Icon, {
-    name: "whatsapp",
-    size: 16
-  })), "Lembretes de amanhã (", lembretesPendentes === 0 ? "todos enviados" : lembretesPendentes + " para enviar", ")"), React.createElement("p", {
-    style: {
-      fontSize: 12.5,
-      color: "var(--text-2)",
-      marginBottom: 14
-    }
-  }, "Um toque abre o WhatsApp da cliente com a mensagem pronta. Você só aperta enviar."), React.createElement("div", {
-    style: {
-      display: "flex",
-      flexDirection: "column",
-      gap: 10
-    }
-  }, tomorrowAppts.map(a => {
-    const client = getClient(a.clientId);
-    const link = reminderFor(a);
-    const key = a.groupId || a.id;
-    const estadoL = estadoLembrete(a);
-    const enviado = estadoL === "enviado";
-    return React.createElement("div", {
-      key: key,
-      style: {
-        display: "flex",
-        alignItems: "center",
-        gap: 12,
-        flexWrap: "wrap",
-        padding: 10,
-        background: "var(--bg-1)",
-        borderRadius: 8
-      }
-    }, React.createElement("div", {
-      style: {
-        flex: 1,
-        minWidth: 160
-      }
-    }, React.createElement("p", {
-      style: {
-        fontWeight: 600,
-        fontSize: 14
-      }
-    }, client?.name || "Cliente"), React.createElement("p", {
-      style: {
-        fontSize: 12.5,
-        color: "var(--text-2)"
-      }
-    }, a.time, " · ", serviceNamesFor(a)), hasCombo(a) && React.createElement("span", {
-      className: "badge badge-lilac",
-      style: {
-        marginTop: 6
-      }
-    }, "Serviços combinados")), link ? React.createElement("a", {
-      className: enviado ? "btn btn-ghost btn-sm" : "btn btn-primary btn-sm",
-      href: link,
-      target: "_blank",
-      rel: "noopener noreferrer",
-      onClick: () => marcarLembrado(a)
-    }, enviado ? "Enviado ✓ (enviar de novo)" : estadoL === "aberto" ? "Aberto, aguardando envio (abrir de novo)" : "Lembrar no WhatsApp") : React.createElement("span", {
-      style: {
-        fontSize: 12.5,
-        color: "var(--text-2)"
-      }
-    }, "Sem WhatsApp cadastrado"));
-  }))), React.createElement(MonthCalendar, {
+  }, "Marcar como parabenizada"))))), React.createElement(MonthCalendar, {
     appointments: studio.appointments,
     selectedDate: selectedDate,
     onSelect: setSelectedDate
@@ -6249,7 +6352,10 @@ function AgendaTab({
       title: "Atendimento grátis (cartão fidelidade)"
     }, "Grátis"), isPaid(a) && !(a.price != null && Number(a.price) === 0) && React.createElement("span", {
       className: "badge badge-success"
-    }, "Pago"), infoPag(a).parcial && React.createElement("span", {
+    }, "Pago"), a.status !== "bloqueado" && a.status !== "cancelado" && a.status !== "faltou" && !isPaid(a) && !infoPag(a).parcial && !(a.price != null && Number(a.price) === 0) && React.createElement("span", {
+      className: "badge badge-gold",
+      title: "Pagamento ainda não registrado"
+    }, "A receber"), infoPag(a).parcial && React.createElement("span", {
       className: "badge badge-warning",
       title: "Pagamento parcial (sinal)"
     }, "Sinal ", fmtBRL(infoPag(a).P), " · falta ", fmtBRL(infoPag(a).falta)), a.date === tomorrowISO && (a.status === "confirmado" || a.status === "pendente") && estadoLembrete(a) !== "" && (foiLembrado(a) ? React.createElement("span", {
