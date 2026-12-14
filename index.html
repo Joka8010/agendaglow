@@ -292,6 +292,10 @@ if ('serviceWorker' in navigator) {
   .skel{ background: linear-gradient(90deg, var(--bg-1) 0%, var(--bg-2) 50%, var(--bg-1) 100%); background-size:200% 100%; animation: skel 1.4s ease infinite; border-radius:8px; }
   @keyframes skel{ to{ background-position: -200% 0; } }
 
+  .main-content{ overflow-x:clip; }
+  #root{ overflow-x:clip; }
+  .appt-card .badge{ font-size:11px; padding:2px 8px; }
+  .appt-card{ transition: border-color .15s ease; }
   @media (max-width:900px){ .nav-desktop a { display: none; } }
   @media (max-width: 860px) {
     .sidebar-desktop { transform: translateX(-100%) !important; }
@@ -5506,6 +5510,7 @@ function AgendaTab({
   const dayRowsOf = a => a.groupId && a.status !== "bloqueado" ? dayAppts.filter(x => x.groupId === a.groupId && x.status !== "bloqueado") : [a];
   const dayItems = dayAppts.filter((a, i) => a.status === "bloqueado" || !a.groupId || dayAppts.findIndex(x => x.groupId === a.groupId && x.status !== "bloqueado") === i);
   const pendingAppts = studio.appointments.filter(a => a.status === "pendente" && !autoPagoAplica(studio, a.date)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const [expandido, setExpandido] = useState(null);
   const [abrirLemb, setAbrirLemb] = useState(false);
   const [abrirPend, setAbrirPend] = useState(false);
   const gruposHoje = agruparAtendimentos(studio.appointments.filter(a => a.date === todayISO() && (a.status === "confirmado" || a.status === "concluido")));
@@ -5919,19 +5924,27 @@ function AgendaTab({
       marginTop: 2
     }
   }, dataHojeTxt))), React.createElement("div", {
+    style: {
+      position: "sticky",
+      top: "var(--safe-top)",
+      zIndex: 30,
+      background: "var(--bg-0)",
+      paddingBottom: 12
+    }
+  }, React.createElement("div", {
     className: "card",
     style: {
-      padding: "14px 16px",
-      marginBottom: 12,
-      background: "rgba(199,125,255,0.08)",
-      border: "1px solid rgba(199,125,255,0.25)"
+      padding: "12px 16px",
+      background: "rgba(199,125,255,0.12)",
+      border: "1px solid rgba(199,125,255,0.3)",
+      boxShadow: "0 6px 14px rgba(15,13,18,0.7)"
     }
   }, React.createElement("p", {
     style: {
       fontSize: 15,
       fontWeight: 600
     }
-  }, resumoHoje.qtd === 0 ? "Nenhum cliente hoje" : `${resumoHoje.qtd} cliente${resumoHoje.qtd > 1 ? "s" : ""} hoje · ${fmtBRL(resumoHoje.valor)} previstos`)), React.createElement("div", {
+  }, resumoHoje.qtd === 0 ? "Nenhum cliente hoje" : `${resumoHoje.qtd} cliente${resumoHoje.qtd > 1 ? "s" : ""} hoje · ${fmtBRL(resumoHoje.valor)} previstos`))), React.createElement("div", {
     style: {
       display: "flex",
       gap: 8,
@@ -5939,20 +5952,6 @@ function AgendaTab({
       marginBottom: 16
     }
   }, React.createElement("button", {
-    className: "btn btn-primary btn-sm",
-    style: {
-      flex: "1 1 100%",
-      justifyContent: "center",
-      padding: "11px 14px"
-    },
-    onClick: () => {
-      setEditing(null);
-      setModalOpen(true);
-    }
-  }, React.createElement(Icon, {
-    name: "plus",
-    size: 15
-  }), " Novo agendamento"), React.createElement("button", {
     className: "btn btn-ghost btn-sm",
     style: {
       flex: "1 1 140px",
@@ -6286,65 +6285,65 @@ function AgendaTab({
         }
       }
     }, "Remover"));
+    const exp = expandido === a.id;
+    const valorCard = combo ? valorDoAtendimento(rowsDia, studio.services) : a.price != null ? a.price : service?.price || 0;
+    const nomesServ = combo ? rowsDia.map(x => getService(x.serviceId)?.name || "Serviço não encontrado").join(" + ") : service?.name || "Serviço não encontrado";
     return React.createElement("div", {
       key: a.id,
-      className: "card",
+      className: "card appt-card",
+      role: "button",
+      "aria-expanded": exp,
+      onClick: () => setExpandido(exp ? null : a.id),
       style: {
-        display: "flex",
-        alignItems: "center",
-        gap: 14,
-        flexWrap: "wrap"
+        padding: "10px 14px",
+        cursor: "pointer",
+        borderColor: exp ? "rgba(199,125,255,0.5)" : undefined
       }
     }, React.createElement("div", {
       style: {
-        textAlign: "center",
-        minWidth: 54
+        display: "flex",
+        alignItems: "baseline",
+        gap: 10
       }
-    }, React.createElement("p", {
+    }, React.createElement("span", {
       className: "serif",
       style: {
-        fontSize: 18,
-        fontWeight: 500
+        fontSize: 16,
+        fontWeight: 500,
+        minWidth: 44
       }
-    }, a.time)), React.createElement(Avatar, {
-      name: client?.name || "?",
-      size: 40
-    }), React.createElement("div", {
+    }, a.time), React.createElement("span", {
       style: {
         flex: 1,
-        minWidth: 140
+        minWidth: 0,
+        fontWeight: 600,
+        fontSize: 14.5,
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap"
       }
-    }, React.createElement("p", {
+    }, client?.name), React.createElement("span", {
       style: {
         fontWeight: 600,
-        fontSize: 14.5
+        fontSize: 14,
+        whiteSpace: "nowrap"
       }
-    }, client?.name), client?.phone && React.createElement("p", {
+    }, fmtBRL(valorCard))), React.createElement("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+        flexWrap: "wrap",
+        marginTop: 5,
+        paddingLeft: 54
+      }
+    }, React.createElement("span", {
       style: {
         fontSize: 12.5,
-        color: "var(--text-2)"
+        color: "var(--text-2)",
+        minWidth: 0
       }
-    }, formatPhone(client.phone)), combo ? React.createElement("p", {
-      style: {
-        fontSize: 13,
-        color: "var(--text-2)"
-      }
-    }, rowsDia.map(x => getService(x.serviceId)?.name || "Serviço não encontrado").join(" + "), " · ", fmtBRL(valorDoAtendimento(rowsDia, studio.services)), infoPag(a).parcial && React.createElement("b", {
-      style: {
-        color: "var(--warning)",
-        fontWeight: 600
-      }
-    }, faltaTxt(a))) : React.createElement("p", {
-      style: {
-        fontSize: 13,
-        color: "var(--text-2)"
-      }
-    }, service?.name || "Serviço não encontrado", " · ", fmtBRL(a.price != null ? a.price : service?.price || 0), infoPag(a).parcial && React.createElement("b", {
-      style: {
-        color: "var(--warning)",
-        fontWeight: 600
-      }
-    }, faltaTxt(a)))), combo && React.createElement("span", {
+    }, nomesServ), combo && React.createElement("span", {
       className: "badge badge-lilac",
       title: `${rowsDia.length} serviços no mesmo atendimento`
     }, "Serviços combinados"), a.price != null && Number(a.price) === 0 && a.status !== "bloqueado" && React.createElement("span", {
@@ -6364,7 +6363,32 @@ function AgendaTab({
       className: "badge badge-warning"
     }, "Lembrete aguardando envio")), React.createElement(StatusBadge, {
       status: a.status
+    })), exp && React.createElement("div", {
+      onClick: e => e.stopPropagation(),
+      style: {
+        marginTop: 10,
+        paddingTop: 10,
+        borderTop: "1px solid var(--line)",
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        flexWrap: "wrap",
+        cursor: "default"
+      }
+    }, React.createElement(Avatar, {
+      name: client?.name || "?",
+      size: 36
     }), React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 120
+      }
+    }, React.createElement("p", {
+      style: {
+        fontSize: 13.5,
+        color: "var(--text-1)"
+      }
+    }, client?.phone ? formatPhone(client.phone) : "Sem telefone")), React.createElement("div", {
       style: {
         display: "flex",
         gap: 6
@@ -6422,7 +6446,39 @@ function AgendaTab({
     }, React.createElement(Icon, {
       name: "trash",
       size: 15
-    }))));
+    })))));
+  })), React.createElement("div", {
+    style: {
+      height: 84
+    }
+  }), React.createElement("button", {
+    type: "button",
+    "aria-label": "Novo agendamento",
+    title: "Novo agendamento",
+    onClick: () => {
+      setEditing(null);
+      setModalOpen(true);
+    },
+    style: {
+      position: "fixed",
+      right: 18,
+      bottom: "calc(18px + env(safe-area-inset-bottom))",
+      width: 58,
+      height: 58,
+      borderRadius: "50%",
+      border: "none",
+      cursor: "pointer",
+      zIndex: 90,
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      color: "#fff",
+      background: "linear-gradient(135deg,#c77dff,#9b4de0)",
+      boxShadow: "0 10px 26px rgba(155,77,224,0.55)"
+    }
+  }, React.createElement(Icon, {
+    name: "plus",
+    size: 26
   })), slotsModal && React.createElement(SlotsExportModal, {
     studio: studio,
     onClose: () => setSlotsModal(false)
@@ -9990,7 +10046,7 @@ function StudioApp({
       display: "flex",
       width: "100%",
       maxWidth: "100vw",
-      overflowX: "hidden"
+      overflowX: "clip"
     }
   }, React.createElement(StudioSidebar, {
     active: active,
