@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/book/:slug", "destination": "/index.html" },
+    { "source": "/book/:slug/", "destination": "/index.html" }
+  ]
+}
