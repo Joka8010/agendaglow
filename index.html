@@ -1,6 +1,10 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
+<script>
+/* /book/slug (sem #) vira /#/book/slug antes de qualquer coisa carregar */
+(function(){try{var m=location.pathname.match(/^\/book\/([^\/?#]+)\/?$/); if(m){history.replaceState(null,"","/#/book/"+m[1]);}}catch(e){}})();
+</script>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>Buchiron Agenda — Sistema de agendamento para estúdios de estética</title>
@@ -958,8 +962,14 @@ const DEFAULT_MSG_HORARIOS = "Oi! Esses são os horários disponíveis \u2728";
 const DEFAULT_MSG_HORARIOS_FIM = "Me fala qual você quer que eu já reservo pra você.";
 const DEFAULT_MSG_SUMIDA = "Oi, {nome}, sentimos sua falta aqui no {studio}! Que tal agendar seu horário? \u2728";
 const DEFAULT_MSG_LEMBRETE = "Oi, {nome}! Passando para lembrar do seu horário de {servico} no dia {data} às {hora}. Pode confirmar sua presença? \u2728";
+function corrigirEmoji(t) {
+  let x = String(t == null ? "" : t);
+  x = x.replace(/\u00e2\u0153\u00a8/g, "\u2728").replace(/\u00f0\u0178\u00a9\u00b7/g, "\uD83E\uDE77");
+  x = x.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, m => m.length === 2 ? m : "\uFFFD");
+  return x.replace(/\uFFFD+/g, "\u2728");
+}
 function fillMessage(template, vars) {
-  return (template || "").replace(/\{(nome|servico|data|hora|studio)\}/gi, (_, k) => vars[k.toLowerCase()] != null ? String(vars[k.toLowerCase()]).trim() : "").replace(/ {2,}/g, " ");
+  return corrigirEmoji(template || "").replace(/\{(nome|servico|data|hora|studio)\}/gi, (_, k) => vars[k.toLowerCase()] != null ? String(vars[k.toLowerCase()]).trim() : "").replace(/ {2,}/g, " ");
 }
 const initials = name => name.split(" ").filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase();
 const SUPABASE_URL = "https://zmvutobctfjtzkuzoqqm.supabase.co";
@@ -1029,11 +1039,11 @@ function mapStudioRow(row, owner) {
     nextBilling: row.next_billing,
     kiwifySubscriptionId: row.kiwify_subscription_id || "",
     whatsappNumber: row.whatsapp_number || "",
-    msgConfirmacao: row.msg_confirmacao || "",
-    msgLembrete: row.msg_lembrete || "",
-    msgAniversario: row.msg_aniversario || "",
-    msgSumida: row.msg_sumida || "",
-    msgHorarios: row.msg_horarios || "",
+    msgConfirmacao: corrigirEmoji(row.msg_confirmacao || ""),
+    msgLembrete: corrigirEmoji(row.msg_lembrete || ""),
+    msgAniversario: corrigirEmoji(row.msg_aniversario || ""),
+    msgSumida: corrigirEmoji(row.msg_sumida || ""),
+    msgHorarios: corrigirEmoji(row.msg_horarios || ""),
     agendaLiberadaAte: row.agenda_liberada_ate || "",
     horario: row.horario_funcionamento || null,
     endereco: row.endereco || "",
@@ -1587,6 +1597,7 @@ const DB = {
       time: r.time,
       status: r.status,
       groupId: r.group_id,
+      lembrete: r.lembrete_status || "",
       endTime: r.end_time,
       reason: r.reason,
       price: r.price
@@ -1649,6 +1660,7 @@ const DB = {
       time: r.time,
       status: r.status,
       groupId: r.group_id,
+      lembrete: r.lembrete_status || "",
       endTime: r.end_time,
       reason: r.reason,
       price: r.price
@@ -1693,6 +1705,23 @@ const DB = {
       reason: data.reason,
       price: data.price
     };
+  },
+  async setLembrete(ids, status) {
+    const patch = {
+      lembrete_status: status || null,
+      lembrete_em: status ? new Date().toISOString() : null
+    };
+    const {
+      error
+    } = await supabaseClient.from("appointments").update(patch).in("id", ids);
+    if (error) throw error;
+    const {
+      data: rows,
+      error: e2
+    } = await supabaseClient.from("appointments").select("id,lembrete_status").in("id", ids);
+    if (e2) throw e2;
+    const ok = (rows || []).length === ids.length && (rows || []).every(r => (r.lembrete_status || "") === (status || ""));
+    if (!ok) throw new Error("o banco não confirmou a gravação");
   },
   async updateAppointment(apptId, patch) {
     const payload = {};
@@ -4316,8 +4345,14 @@ function AppointmentModal({
   onClose,
   onSave,
   editing,
-  initialDate
+  initialDate,
+  onNewClient
 }) {
+  const toastNC = useToast();
+  const [novaCli, setNovaCli] = useState(false);
+  const [ncNome, setNcNome] = useState("");
+  const [ncFone, setNcFone] = useState("");
+  const [ncSalvando, setNcSalvando] = useState(false);
   const [clientId, setClientId] = useState(editing?.clientId || "");
   const [serviceIds, setServiceIds] = useState(editing ? [editing.serviceId] : studio.services[0] ? [studio.services[0].id] : []);
   const toggleService = id => setServiceIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -4394,7 +4429,78 @@ function AppointmentModal({
     value: clientId,
     onChange: setClientId,
     placeholder: "Selecione a cliente (digite o nome ou telefone)"
-  })), React.createElement(Field, {
+  }), onNewClient && !editing && (novaCli ? React.createElement("div", {
+    style: {
+      marginTop: 10,
+      padding: 12,
+      border: "1px solid var(--line-strong)",
+      borderRadius: 10,
+      display: "flex",
+      flexDirection: "column",
+      gap: 8
+    }
+  }, React.createElement("input", {
+    placeholder: "Nome da cliente",
+    value: ncNome,
+    onChange: e => setNcNome(e.target.value)
+  }), React.createElement("input", {
+    placeholder: "WhatsApp com DDD",
+    inputMode: "tel",
+    value: ncFone,
+    onChange: e => setNcFone(e.target.value)
+  }), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8
+    }
+  }, React.createElement("button", {
+    type: "button",
+    className: "btn btn-primary btn-sm",
+    disabled: ncSalvando,
+    onClick: async () => {
+      const nome = ncNome.trim();
+      const fone = onlyDigits(ncFone);
+      if (nome.length < 2 || fone.length < 10) {
+        toastNC("Preencha o nome e o WhatsApp com DDD", "error");
+        return;
+      }
+      const dup = studio.clients.find(c => onlyDigits(c.phone) === fone);
+      if (dup) {
+        setClientId(dup.id);
+        setNovaCli(false);
+        toastNC("Esse WhatsApp já era da " + dup.name + ": selecionei ela", "info");
+        return;
+      }
+      setNcSalvando(true);
+      try {
+        const c = await DB.createClient(studio.id, {
+          name: nome,
+          phone: fone
+        });
+        onNewClient(c);
+        setClientId(c.id);
+        setNovaCli(false);
+        setNcNome("");
+        setNcFone("");
+        toastNC("Cliente cadastrada");
+      } catch (e) {
+        console.error(e);
+        toastNC("Não foi possível cadastrar: " + (e.message || "tente novamente"), "error");
+      }
+      setNcSalvando(false);
+    }
+  }, "Salvar cliente"), React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setNovaCli(false)
+  }, "Cancelar"))) : React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    style: {
+      marginTop: 8
+    },
+    onClick: () => setNovaCli(true)
+  }, "+ Cadastrar cliente nova"))), React.createElement(Field, {
     label: "Serviço (pode marcar mais de um)"
   }, React.createElement("div", {
     style: {
@@ -4440,7 +4546,7 @@ function AppointmentModal({
       color: "var(--text-2)",
       marginTop: 8
     }
-  }, "Total: ", fmtBRL(totalPrice), " · ", totalDuration, "min")), React.createElement("div", {
+  }, "Total: ", fmtBRL(priceOverride !== "" && !isNaN(Number(priceOverride)) ? Number(priceOverride) : totalPrice), " · ", totalDuration, "min")), React.createElement("div", {
     style: {
       display: "flex",
       gap: 12,
@@ -5541,8 +5647,13 @@ function AgendaTab({
   const getClient = id => studio.clients.find(c => c.id === id);
   const getService = id => studio.services.find(s => s.id === id);
   const [, setLembrados] = useState(0);
+  const jaPerguntou = useRef(new Set());
   const lembreteKey = a => `bchLembrete:${studio.id}:${a.date}:${a.groupId || a.id}`;
+  const rowsLemb = a => a.groupId ? studio.appointments.filter(x => x.groupId === a.groupId && x.date === a.date && x.status !== "bloqueado") : [a];
   const estadoLembrete = a => {
+    const rs = rowsLemb(a);
+    if (rs.some(r => r.lembrete === "enviado")) return "enviado";
+    if (rs.some(r => r.lembrete === "aberto")) return "aberto";
     try {
       const v = localStorage.getItem(lembreteKey(a));
       return v === "aberto" ? "aberto" : v ? "enviado" : "";
@@ -5551,11 +5662,31 @@ function AgendaTab({
     }
   };
   const foiLembrado = a => estadoLembrete(a) === "enviado";
-  const gravarEstado = (key, v) => {
+  const gravarLembrete = async (a, status) => {
+    const ids = rowsLemb(a).map(r => r.id);
     try {
-      if (v) localStorage.setItem(key, v);else localStorage.removeItem(key);
-    } catch (e) {}
-    setLembrados(n => n + 1);
+      await DB.setLembrete(ids, status);
+      updateStudio(st => ({
+        ...st,
+        appointments: st.appointments.map(x => ids.includes(x.id) ? {
+          ...x,
+          lembrete: status
+        } : x)
+      }));
+      try {
+        localStorage.removeItem(lembreteKey(a));
+      } catch (e) {}
+      return true;
+    } catch (e) {
+      console.error(e);
+      if (status === "aberto") {
+        try {
+          localStorage.setItem(lembreteKey(a), "aberto");
+        } catch (_) {}
+        setLembrados(n => n + 1);
+      } else toast(/lembrete_status|lembrete_em/.test(String(e.message || "")) ? "Falta rodar o SQL novo no Supabase (coluna do lembrete). Avise o suporte." : "Não foi possível gravar que o lembrete foi enviado: " + (e.message || "tente novamente") + ". Tente de novo.", "error");
+      return false;
+    }
   };
   const askRef = useRef(null);
   const perguntarEnvio = q => {
@@ -5566,13 +5697,13 @@ function AgendaTab({
   };
   const marcarLembrado = a => {
     const nome = (getClient(a.clientId)?.name || "").split(" ")[0] || "a cliente";
-    if (estadoLembrete(a) !== "enviado") gravarEstado(lembreteKey(a), "aberto");
-    const key = lembreteKey(a);
+    if (estadoLembrete(a) !== "enviado") gravarLembrete(a, "aberto");
+    jaPerguntou.current.add(lembreteKey(a));
     perguntarEnvio({
       titulo: "Você enviou o lembrete?",
       corpo: `Você enviou a mensagem para ${nome} no WhatsApp?`,
-      onSim: () => gravarEstado(key, "1"),
-      onNao: () => gravarEstado(key, "aberto")
+      onSim: () => gravarLembrete(a, "enviado"),
+      onNao: () => {}
     });
   };
   useEffect(() => {
@@ -5677,13 +5808,37 @@ function AgendaTab({
   };
   const tomorrowISO = addDays(todayISO(), 1);
   const _seen = new Set();
-  const tomorrowAppts = studio.appointments.filter(a => a.date === tomorrowISO && a.clientId && (a.status === "confirmado" || a.status === "pendente")).sort((a, b) => a.time.localeCompare(b.time)).filter(a => {
+  const tomorrowAppts = studio.appointments.filter(a => a.date === tomorrowISO && a.clientId && a.status === "confirmado").sort((a, b) => a.time.localeCompare(b.time)).filter(a => {
     const k = a.groupId || a.id;
     if (_seen.has(k)) return false;
     _seen.add(k);
     return true;
   }).sort((a, b) => (foiLembrado(a) ? 1 : 0) - (foiLembrado(b) ? 1 : 0));
   const lembretesPendentes = tomorrowAppts.filter(a => !foiLembrado(a)).length;
+  const abertosKey = tomorrowAppts.filter(a => estadoLembrete(a) === "aberto").map(lembreteKey).join("|");
+  useEffect(() => {
+    if (!abertosKey) return;
+    let vivo = true;
+    (async () => {
+      for (const a of tomorrowAppts.filter(x => estadoLembrete(x) === "aberto")) {
+        if (!vivo) return;
+        const k = lembreteKey(a);
+        if (jaPerguntou.current.has(k) || askRef.current) continue;
+        jaPerguntou.current.add(k);
+        const nome = (getClient(a.clientId)?.name || "").split(" ")[0] || "a cliente";
+        const sim = await confirmDialog({
+          title: "Você enviou o lembrete?",
+          body: `Você enviou a mensagem para ${nome} no WhatsApp?`,
+          confirmLabel: "Sim, enviei",
+          cancelLabel: "Ainda não"
+        });
+        if (sim) await gravarLembrete(a, "enviado");
+      }
+    })();
+    return () => {
+      vivo = false;
+    };
+  }, [abertosKey]);
   const saveAppt = async data => {
     const {
       serviceIds,
@@ -5885,17 +6040,14 @@ function AgendaTab({
     });
     if (!okRecusar) return;
     try {
-      await DB.updateAppointment(id, {
-        status: "cancelado"
-      });
+      const linhas = alvo && alvo.groupId ? studio.appointments.filter(x => x.groupId === alvo.groupId && x.date === alvo.date && x.status === "pendente") : [];
+      const ids = linhas.length > 1 ? linhas.map(x => x.id) : [id];
+      if (ids.length > 1) await DB.deleteAppointments(ids, alvo.groupId, alvo.date);else await DB.deleteAppointment(id);
       updateStudio(st => ({
         ...st,
-        appointments: st.appointments.map(a => a.id === id ? {
-          ...a,
-          status: "cancelado"
-        } : a)
+        appointments: st.appointments.filter(a => !ids.includes(a.id))
       }));
-      toast("Agendamento recusado", "info");
+      toast("Agendamento recusado e removido", "info");
     } catch (e) {
       console.error(e);
       toast("Não foi possível recusar: " + (e.message || "tente novamente"), "error");
@@ -6003,7 +6155,7 @@ function AgendaTab({
       color: "var(--text-2)",
       marginBottom: 12
     }
-  }, "Um toque abre o WhatsApp da cliente com a mensagem pronta. Você só aperta enviar."), React.createElement("div", {
+  }, "Um toque abre o WhatsApp com a mensagem pronta. Envie e volte aqui para confirmar."), React.createElement("div", {
     style: {
       display: "flex",
       flexDirection: "column",
@@ -6046,13 +6198,35 @@ function AgendaTab({
       style: {
         marginTop: 6
       }
-    }, "Serviços combinados")), link ? React.createElement("a", {
+    }, "Serviços combinados"), estadoL === "aberto" && React.createElement("p", {
+      style: {
+        fontSize: 12.5,
+        color: "var(--gold)",
+        marginTop: 6
+      }
+    }, "Aberto, aguardando envio")), link && estadoL === "aberto" ? React.createElement("div", {
+      style: {
+        display: "flex",
+        gap: 8,
+        flexWrap: "wrap"
+      }
+    }, React.createElement("button", {
+      type: "button",
+      className: "btn btn-primary btn-sm",
+      onClick: () => gravarLembrete(a, "enviado")
+    }, "Sim, enviei ✓"), React.createElement("a", {
+      className: "btn btn-ghost btn-sm",
+      href: link,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      onClick: () => marcarLembrado(a)
+    }, "Abrir de novo")) : link ? React.createElement("a", {
       className: enviado ? "btn btn-ghost btn-sm" : "btn btn-primary btn-sm",
       href: link,
       target: "_blank",
       rel: "noopener noreferrer",
       onClick: () => marcarLembrado(a)
-    }, enviado ? "Enviado ✓ (enviar de novo)" : estadoL === "aberto" ? "Aberto, aguardando envio (abrir de novo)" : "Lembrar no WhatsApp") : React.createElement("span", {
+    }, enviado ? "Enviado ✓ (enviar de novo)" : "Lembrar no WhatsApp") : React.createElement("span", {
       style: {
         fontSize: 12.5,
         color: "var(--text-2)"
@@ -6337,7 +6511,7 @@ function AgendaTab({
         textOverflow: "ellipsis",
         whiteSpace: "nowrap"
       }
-    }, client?.name), React.createElement("span", {
+    }, client?.name || "Cliente removida"), React.createElement("span", {
       style: {
         fontWeight: 600,
         fontSize: 14,
@@ -6372,7 +6546,7 @@ function AgendaTab({
     }, "A receber"), infoPag(a).parcial && React.createElement("span", {
       className: "badge badge-warning",
       title: "Pagamento parcial (sinal)"
-    }, "Sinal ", fmtBRL(infoPag(a).P), " · falta ", fmtBRL(infoPag(a).falta)), a.date === tomorrowISO && (a.status === "confirmado" || a.status === "pendente") && estadoLembrete(a) !== "" && (foiLembrado(a) ? React.createElement("span", {
+    }, "Sinal ", fmtBRL(infoPag(a).P), " · falta ", fmtBRL(infoPag(a).falta)), a.date === tomorrowISO && a.status === "confirmado" && estadoLembrete(a) !== "" && (foiLembrado(a) ? React.createElement("span", {
       className: "badge badge-success"
     }, "Lembrete enviado") : React.createElement("span", {
       className: "badge badge-warning"
@@ -6408,7 +6582,7 @@ function AgendaTab({
         display: "flex",
         gap: 6
       }
-    }, a.status !== "cancelado" && React.createElement("button", {
+    }, a.status !== "cancelado" && a.status !== "faltou" && React.createElement("button", {
       className: "btn btn-ghost btn-sm",
       style: {
         padding: 8,
@@ -6420,7 +6594,7 @@ function AgendaTab({
     }, React.createElement(Icon, {
       name: "money",
       size: 15
-    })), reminderFor(a) && React.createElement("a", {
+    })), a.status !== "cancelado" && a.status !== "faltou" && reminderFor(a) && React.createElement("a", {
       className: "btn btn-ghost btn-sm",
       style: {
         padding: 8,
@@ -6430,7 +6604,7 @@ function AgendaTab({
       target: "_blank",
       rel: "noopener noreferrer",
       onClick: () => {
-        if (a.date === tomorrowISO && (a.status === "confirmado" || a.status === "pendente")) marcarLembrado(a);
+        if (a.date === tomorrowISO && a.status === "confirmado") marcarLembrado(a);
       },
       "aria-label": "Lembrar pelo WhatsApp",
       title: (a.date === tomorrowISO && estadoLembrete(a) === "enviado" ? "Lembrete já enviado. " : "") + (hasCombo(a) ? "Lembrar pelo WhatsApp (a mensagem inclui todos os serviços deste horário)" : "Lembrar pelo WhatsApp")
@@ -6464,7 +6638,7 @@ function AgendaTab({
     })))));
   })), React.createElement("div", {
     style: {
-      height: 84
+      height: 150
     }
   }), React.createElement("button", {
     type: "button",
@@ -6634,6 +6808,10 @@ function AgendaTab({
   }), modalOpen && React.createElement(AppointmentModal, {
     studio: studio,
     editing: editing,
+    onNewClient: c => updateStudio(st => ({
+      ...st,
+      clients: [...st.clients, c]
+    })),
     onClose: () => {
       setModalOpen(false);
       setEditing(null);
@@ -6954,17 +7132,23 @@ function ClientsTab({
   };
   const remove = async id => {
     const c = studio.clients.find(x => x.id === id);
+    const pendentesDela = studio.appointments.filter(a => a.clientId === id && a.status !== "concluido");
     const ok = await confirmDialog({
       title: "Remover cliente?",
-      body: (c ? c.name + " será removido(a) da lista de clientes. " : "") + "Essa ação não pode ser desfeita.",
+      body: (c ? c.name + " será removido(a) da lista de clientes. " : "") + (pendentesDela.length ? `Os ${pendentesDela.length} agendamento(s) dela que ainda não foram concluídos (futuros, cancelados ou faltas) também serão apagados; os atendimentos concluídos continuam no faturamento. ` : "") + "Essa ação não pode ser desfeita.",
       confirmLabel: "Remover",
       danger: true
     });
     if (!ok) return;
     try {
+      for (const a of pendentesDela) {
+        await DB.deleteAppointment(a.id);
+      }
       await DB.deleteClient(id);
+      const idsApagados = new Set(pendentesDela.map(a => a.id));
       updateStudio(st => ({
         ...st,
+        appointments: st.appointments.filter(a => !idsApagados.has(a.id)),
         clients: st.clients.filter(c => c.id !== id)
       }));
       toast("Cliente removido", "info");
@@ -7643,7 +7827,7 @@ function PaymentsTab({
     style: {
       color: "var(--text-2)"
     }
-  }, " · mês passado: ", fmtBRL(ant.pago))), r.pagoAuto > 0 && React.createElement("p", {
+  }, " · mês passado (", valido ? fmtDate(shiftMonthIso(ini, -1)) + " a " + fmtDate(shiftMonthIso(fim, -1)) : "—", "): ", fmtBRL(ant.pago))), r.pagoAuto > 0 && React.createElement("p", {
     style: {
       fontSize: 12,
       color: "var(--text-2)",
@@ -7729,7 +7913,7 @@ function PaymentsTab({
       fontSize: 14,
       color: "var(--text-2)"
     }
-  }, "cancelados"), " · ", r.faltas, " ", React.createElement("span", {
+  }, r.canc === 1 ? "cancelado" : "cancelados"), " · ", r.faltas, " ", React.createElement("span", {
     style: {
       fontSize: 14,
       color: "var(--text-2)"
@@ -8933,13 +9117,13 @@ function ConfigTab({
     setSavingMsg(true);
     try {
       await DB.saveMessageTemplates(studio.id, {
-        msgConfirmacao: msgConf.trim(),
-        msgLembrete: msgLemb.trim()
+        msgConfirmacao: corrigirEmoji(msgConf).trim(),
+        msgLembrete: corrigirEmoji(msgLemb).trim()
       });
       updateStudio(st => ({
         ...st,
-        msgConfirmacao: msgConf.trim(),
-        msgLembrete: msgLemb.trim()
+        msgConfirmacao: corrigirEmoji(msgConf).trim(),
+        msgLembrete: corrigirEmoji(msgLemb).trim()
       }));
       await DB.saveExtraTemplates(studio.id, {
         msgAniversario: msgAniv.trim(),
@@ -9901,6 +10085,7 @@ function StudioApp({
         if (stop || mutSeq.current !== seq) return;
         const prev = latest.current;
         if (appts.length === 0 && prev.appointments.length > 0) return;
+        if (prev.appointments.length >= 20 && appts.length < prev.appointments.length * 0.6) return;
         commit({
           ...prev,
           appointments: appts,
