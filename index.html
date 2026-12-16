@@ -938,7 +938,10 @@ function buildWhatsappLink(phone, message) {
   if (message.toWellFormed) message = message.toWellFormed();
   const digits = onlyDigits(phone);
   const withCountry = digits.length > 11 && digits.startsWith("55") ? digits : `55${digits}`;
-  return `https://wa.me/${withCountry}?text=${encodeURIComponent(message)}`;
+  const texto = encodeURIComponent(message);
+  const celular = typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
+  if (celular) return `https://api.whatsapp.com/send/?phone=${withCountry}&text=${texto}&type=phone_number&app_absent=0`;
+  return `https://web.whatsapp.com/send?phone=${withCountry}&text=${texto}`;
 }
 const SUPPORT_WHATSAPP_LINK = buildWhatsappLink("5565981728010", "Oi! Vi a Buchiron Agenda e tenho uma dúvida.");
 function SupportWhatsappLink({
@@ -4354,12 +4357,16 @@ function AppointmentModal({
   const [ncFone, setNcFone] = useState("");
   const [ncSalvando, setNcSalvando] = useState(false);
   const [clientId, setClientId] = useState(editing?.clientId || "");
-  const [serviceIds, setServiceIds] = useState(editing ? [editing.serviceId] : studio.services[0] ? [studio.services[0].id] : []);
+  const grupoEd = editing ? editing.groupId ? studio.appointments.filter(x => x.groupId === editing.groupId && x.date === editing.date && x.status !== "bloqueado") : [editing] : [];
+  const [serviceIds, setServiceIds] = useState(editing ? Array.from(new Set((grupoEd.length ? grupoEd : [editing]).map(x => x.serviceId))) : studio.services[0] ? [studio.services[0].id] : []);
   const toggleService = id => setServiceIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   const [date, setDate] = useState(editing?.date || initialDate || todayISO());
   const [time, setTime] = useState(editing?.time || "09:00");
   const [status, setStatus] = useState(editing?.status || "confirmado");
-  const [priceOverride, setPriceOverride] = useState(editing?.price != null ? String(editing.price) : "");
+  const [priceOverride, setPriceOverride] = useState(editing ? (() => {
+    const c = grupoEd.find(x => x.price != null) || editing;
+    return c.price != null ? String(c.price) : "";
+  })() : "");
   const [blockModal, setBlockModal] = useState(false);
   const [blockType, setBlockType] = useState("periodo");
   const [blockStart, setBlockStart] = useState("08:00");
@@ -5627,7 +5634,8 @@ function AgendaTab({
   };
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const dayAppts = studio.appointments.filter(a => a.date === selectedDate).sort((a, b) => a.time.localeCompare(b.time));
+  const ehAguardando = a => a.status === "pendente" && !autoPagoAplica(studio, a.date);
+  const dayAppts = studio.appointments.filter(a => a.date === selectedDate && !ehAguardando(a)).sort((a, b) => a.time.localeCompare(b.time));
   const dayRowsOf = a => a.groupId && a.status !== "bloqueado" ? dayAppts.filter(x => x.groupId === a.groupId && x.status !== "bloqueado") : [a];
   const dayItems = dayAppts.filter((a, i) => a.status === "bloqueado" || !a.groupId || dayAppts.findIndex(x => x.groupId === a.groupId && x.status !== "bloqueado") === i);
   const pendingAppts = studio.appointments.filter(a => a.status === "pendente" && !autoPagoAplica(studio, a.date)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
@@ -5874,7 +5882,78 @@ function AgendaTab({
     }
     const novosLocais = [];
     let aplicarLocal = null;
-    if (editing) {
+    if (editing && editing.groupId) {
+      const groupId = editing.groupId;
+      const rowsGrupo = studio.appointments.filter(x => x.groupId === groupId && x.date === editing.date && x.status !== "bloqueado");
+      const usados = new Set();
+      const mantidas = [];
+      const remover = [];
+      rowsGrupo.forEach(r => {
+        if (ids.includes(r.serviceId) && !usados.has(r.serviceId)) {
+          usados.add(r.serviceId);
+          mantidas.push({
+            ...r
+          });
+        } else remover.push(r);
+      });
+      const novos = ids.filter(sid => !usados.has(sid));
+      if (!mantidas.length && remover.length) {
+        const reuso = remover.shift();
+        mantidas.push({
+          ...reuso,
+          serviceId: novos.shift()
+        });
+      }
+      const comPagamento = remover.find(r => studio.clientPayments.some(p => p.appointmentId === r.id));
+      if (comPagamento) {
+        toast("Esse serviço já tem pagamento registrado. Remova o pagamento antes de tirar o serviço do combinado.", "error");
+        return;
+      }
+      const ancora = mantidas.find(r => r.id === editing.id) || mantidas[0];
+      const comuns = {
+        clientId: rest.clientId,
+        date: rest.date,
+        time: rest.time,
+        endTime: rest.endTime,
+        status: rest.status
+      };
+      for (const r of mantidas) {
+        const patchR = {
+          ...comuns,
+          groupId,
+          price: r.id === ancora.id ? rest.price : null
+        };
+        if (r.serviceId !== (rowsGrupo.find(x => x.id === r.id) || {}).serviceId) patchR.serviceId = r.serviceId;
+        await DB.updateAppointment(r.id, patchR);
+        Object.assign(r, patchR);
+      }
+      for (const r of remover) {
+        await DB.deleteAppointment(r.id);
+      }
+      const criados = [];
+      for (const sid of novos) {
+        criados.push(await DB.createAppointment(studio.id, {
+          ...rest,
+          serviceId: sid,
+          groupId,
+          price: null
+        }));
+      }
+      novosLocais.push(...criados);
+      const removidosIds = new Set(remover.map(r => r.id));
+      const porId = {};
+      mantidas.forEach(r => {
+        porId[r.id] = r;
+      });
+      aplicarLocal = st => ({
+        ...st,
+        appointments: [...st.appointments.filter(a => !removidosIds.has(a.id)).map(a => porId[a.id] ? {
+          ...a,
+          ...porId[a.id]
+        } : a), ...criados]
+      });
+      toast("Agendamento atualizado");
+    } else if (editing) {
       const groupId = editing.groupId || (ids.length > 1 ? editing.id : null);
       const patch = {
         ...rest,
@@ -6347,7 +6426,7 @@ function AgendaTab({
     className: "btn btn-ghost btn-sm",
     onClick: () => marcarParabens(x.c, x.ano)
   }, "Marcar como parabenizada"))))), React.createElement(MonthCalendar, {
-    appointments: studio.appointments,
+    appointments: studio.appointments.filter(a => !ehAguardando(a)),
     selectedDate: selectedDate,
     onSelect: setSelectedDate
   }), React.createElement("div", {
@@ -8285,6 +8364,7 @@ function ReportPrint({
     L.push([]);
     L.push(["Mês", "Faturamento pago (R$)"]);
     barras.forEach(b => L.push([b.cheio, numCsv(b.valor)]));
+    if (barras.length >= 2) L.push(["Média por mês (R$)", numCsv(round2(r.pago / barras.length))]);
     L.push([]);
     L.push(["Serviço", "Atendimentos", "Faturamento (R$)", "% do total"]);
     r.servicos.forEach(i => L.push([i.nome, i.qtd, numCsv(i.valor), r.concl.valor > 0 ? numCsv(i.valor / r.concl.valor * 100) : "0,00"]));
@@ -8404,7 +8484,13 @@ function ReportPrint({
       color: "#6b6178",
       marginTop: 2
     }
-  }, "Período anterior (", fmtDate(antIni), " a ", fmtDate(antFim), "): ", fmtBRL(ant.pago))), React.createElement("div", {
+  }, "Período anterior (", fmtDate(antIni), " a ", fmtDate(antFim), "): ", fmtBRL(ant.pago)), n >= 2 && React.createElement("p", {
+    style: {
+      fontSize: 13,
+      marginTop: 8,
+      color: "#1a1523"
+    }
+  }, React.createElement("b", null, "Média por mês:"), " ", fmtBRL(round2(r.pago / n)), " (", fmtBRL(r.pago), " ÷ ", n, " meses)")), React.createElement("div", {
     className: "report-sec"
   }, React.createElement("h2", {
     style: {
@@ -8893,7 +8979,19 @@ function ReportTab({
       color: "var(--text-2)",
       marginTop: 4
     }
-  }, "Período anterior (", fmtDate(antIni), " a ", fmtDate(antFim), "): ", fmtBRL(ant.pago)), r.pagoAuto > 0 && React.createElement("p", {
+  }, "Período anterior (", fmtDate(antIni), " a ", fmtDate(antFim), "): ", fmtBRL(ant.pago)), barras.length >= 2 && React.createElement("p", {
+    style: {
+      fontSize: 13.5,
+      fontWeight: 600,
+      marginTop: 10
+    }
+  }, "Média por mês: ", fmtBRL(round2(r.pago / barras.length)), " ", React.createElement("span", {
+    style: {
+      fontWeight: 400,
+      color: "var(--text-2)",
+      fontSize: 12.5
+    }
+  }, "(", fmtBRL(r.pago), " ÷ ", barras.length, " meses)")), r.pagoAuto > 0 && React.createElement("p", {
     style: {
       fontSize: 12,
       color: "var(--text-2)",
