@@ -78,7 +78,7 @@ if ('serviceWorker' in navigator) {
 /* Pré-carrega os dados do link público em paralelo com o download das bibliotecas */
 (function(){try{
   var m=(location.hash||"").match(/^#\/book\/([^\/?#]+)/); if(!m) return;
-  var slug=decodeURIComponent(m[1]); var d=new Date(); var p=function(n){return String(n).padStart(2,"0")};
+  var slug=decodeURIComponent(m[1]); var d=new Date(Date.now()-86400000); var p=function(n){return String(n).padStart(2,"0")};
   var hoje=d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate());
   var url="https://zmvutobctfjtzkuzoqqm.supabase.co/rest/v1/studios?select="+encodeURIComponent("*,services(*),appointments(id,service_id,date,time,end_time,status)")+"&slug=eq."+encodeURIComponent(slug)+"&appointments.date=gte."+hoje+"&limit=1";
   window.__pre={slug:slug,p:fetch(url,{headers:{apikey:"sb_publishable_6RptizG_CWqlJyOxE4i65g_UjR8VYvC",Authorization:"Bearer sb_publishable_6RptizG_CWqlJyOxE4i65g_UjR8VYvC"}}).then(function(r){return r.ok?r.json():null}).then(function(a){return a&&a[0]?a[0]:null}).catch(function(){return null})};
@@ -604,7 +604,71 @@ const fmtDateLong = iso => {
   });
 };
 const localISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const todayISO = () => localISO(new Date());
+let STUDIO_TZ = null;
+const tzValido = tz => {
+  try {
+    if (!tz) return false;
+    new Intl.DateTimeFormat("pt-BR", {
+      timeZone: tz
+    });
+    return true;
+  } catch (e) {
+    return false;
+  }
+};
+const setStudioTz = tz => {
+  STUDIO_TZ = tzValido(tz) ? tz : null;
+};
+const tzDoAparelho = () => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "America/Sao_Paulo";
+  } catch (e) {
+    return "America/Sao_Paulo";
+  }
+};
+const _fmtTz = {};
+const agoraDoStudio = () => {
+  const d = new Date();
+  if (!STUDIO_TZ) return {
+    date: localISO(d),
+    min: d.getHours() * 60 + d.getMinutes()
+  };
+  const f = _fmtTz[STUDIO_TZ] || (_fmtTz[STUDIO_TZ] = new Intl.DateTimeFormat("en-CA", {
+    timeZone: STUDIO_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }));
+  const o = {};
+  f.formatToParts(d).forEach(x => {
+    o[x.type] = x.value;
+  });
+  return {
+    date: `${o.year}-${o.month}-${o.day}`,
+    min: Number(o.hour) % 24 * 60 + Number(o.minute)
+  };
+};
+const todayISO = () => agoraDoStudio().date;
+const nowMinStudio = () => agoraDoStudio().min;
+const ZONAS_BR = [["America/Noronha", "Fernando de Noronha"], ["America/Belem", "Belém"], ["America/Fortaleza", "Fortaleza"], ["America/Recife", "Recife"], ["America/Araguaina", "Araguaína"], ["America/Maceio", "Maceió"], ["America/Bahia", "Salvador"], ["America/Sao_Paulo", "São Paulo / Rio / Brasília"], ["America/Campo_Grande", "Campo Grande"], ["America/Cuiaba", "Cuiabá"], ["America/Santarem", "Santarém"], ["America/Porto_Velho", "Porto Velho"], ["America/Boa_Vista", "Boa Vista"], ["America/Manaus", "Manaus"], ["America/Eirunepe", "Eirunepé"], ["America/Rio_Branco", "Rio Branco"]];
+const nomeFuso = tz => {
+  const z = ZONAS_BR.find(x => x[0] === tz);
+  return z ? z[1] : String(tz || "").split("/").pop().replace(/_/g, " ");
+};
+const rotuloFuso = tz => {
+  let off = "";
+  try {
+    const p = new Intl.DateTimeFormat("en", {
+      timeZone: tz,
+      timeZoneName: "shortOffset"
+    }).formatToParts(new Date()).find(x => x.type === "timeZoneName");
+    off = p ? p.value : "";
+  } catch (e) {}
+  return nomeFuso(tz) + (off ? " (" + off + ")" : "");
+};
 const addDays = (iso, n) => {
   const d = new Date(iso + "T00:00:00");
   d.setDate(d.getDate() + n);
@@ -1049,6 +1113,7 @@ function mapStudioRow(row, owner) {
     msgHorarios: corrigirEmoji(row.msg_horarios || ""),
     agendaLiberadaAte: row.agenda_liberada_ate || "",
     horario: row.horario_funcionamento || null,
+    timezone: row.timezone || null,
     endereco: row.endereco || "",
     logoUrl: row.logo_url || "",
     color: row.color || "lilac",
@@ -1091,10 +1156,7 @@ const DB = {
     plan
   }) {
     const today = todayISO();
-    const {
-      data,
-      error
-    } = await supabaseClient.from("studios").insert({
+    const novoStudio = {
       owner_id: ownerId,
       name: studioName,
       slug,
@@ -1103,7 +1165,18 @@ const DB = {
       next_billing: addDays(today, plan === "anual" ? 365 : 30),
       whatsapp_number: "",
       color: "lilac"
+    };
+    let {
+      data,
+      error
+    } = await supabaseClient.from("studios").insert({
+      ...novoStudio,
+      timezone: tzDoAparelho()
     }).select().single();
+    if (error && /timezone/i.test(String(error.message || ""))) ({
+      data,
+      error
+    } = await supabaseClient.from("studios").insert(novoStudio).select().single());
     if (error) throw error;
     const templates = SERVICE_TEMPLATES.slice(0, 4).map(s => ({
       studio_id: data.id,
@@ -1339,6 +1412,20 @@ const DB = {
     } = await supabaseClient.from("client_payments").select("id").eq("id", id).limit(1);
     if (e2) throw e2;
     if (data && data.length > 0) throw new Error("O banco não permitiu apagar");
+  },
+  async saveTimezone(studioId, tz) {
+    const {
+      error
+    } = await supabaseClient.from("studios").update({
+      timezone: tz
+    }).eq("id", studioId);
+    if (error) throw error;
+    const {
+      data,
+      error: e2
+    } = await supabaseClient.from("studios").select("timezone").eq("id", studioId).limit(1);
+    if (e2) throw e2;
+    if (!data || !data[0] || data[0].timezone !== tz) throw new Error("O banco não gravou o fuso horário");
   },
   async saveHorario(studioId, horario) {
     const {
@@ -4604,7 +4691,7 @@ function AppointmentModal({
     value: "faltou"
   }, "Faltou"), React.createElement("option", {
     value: "cancelado"
-  }, "Cancelado"))), client?.phone && React.createElement("a", {
+  }, "Cancelado"))), client?.phone && status !== "cancelado" && status !== "faltou" && React.createElement("a", {
     href: buildWhatsappLink(client.phone, waMessage),
     target: "_blank",
     rel: "noopener noreferrer",
@@ -5180,8 +5267,7 @@ function livresDoDia(studio, date, duration) {
   const horario = getHorario(studio);
   const wd = new Date(date + "T12:00:00").getDay();
   if (!horario.dias.includes(wd)) return null;
-  const nowD = new Date();
-  const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+  const nowMin = nowMinStudio();
   const dayAppts = studio.appointments.filter(a => a.date === date && a.status !== "cancelado" && a.status !== "faltou");
   const taken = t => {
     const s0 = _toMin(t),
@@ -5855,8 +5941,8 @@ function AgendaTab({
     const ids = serviceIds && serviceIds.length > 0 ? serviceIds : [data.serviceId];
     const mudouQuando = !editing || editing.date !== rest.date || String(editing.time).slice(0, 5) !== String(rest.time).slice(0, 5);
     if (mudouQuando && rest.status !== "concluido" && rest.status !== "cancelado" && rest.status !== "faltou") {
-      const quando = new Date(`${rest.date}T${rest.time}:00`);
-      if (!isNaN(quando) && quando < new Date()) {
+      const ag = agoraDoStudio();
+      if (rest.date < ag.date || rest.date === ag.date && _toMin(rest.time) < ag.min) {
         const okPassado = await confirmDialog({
           title: "Data e hora já passaram",
           body: `${fmtDate(rest.date)} às ${rest.time} já passou. Quer marcar mesmo assim?`,
@@ -6169,7 +6255,19 @@ function AgendaTab({
       color: "var(--text-2)",
       marginTop: 2
     }
-  }, dataHojeTxt))), React.createElement("div", {
+  }, dataHojeTxt, !studio.timezone && React.createElement("button", {
+    type: "button",
+    onClick: () => window.dispatchEvent(new CustomEvent("bch-ir-config")),
+    style: {
+      background: "none",
+      border: "none",
+      color: "var(--gold)",
+      fontSize: 13,
+      textDecoration: "underline",
+      cursor: "pointer",
+      padding: "0 0 0 8px"
+    }
+  }, "· Confirmar fuso do studio")))), React.createElement("div", {
     style: {
       position: "sticky",
       top: "var(--safe-top)",
@@ -9202,6 +9300,38 @@ function ConfigTab({
   onMenu
 }) {
   const toast = useToast();
+  const [tzSel, setTzSel] = useState(studio.timezone || tzDoAparelho());
+  const [savingTz, setSavingTz] = useState(false);
+  const tzOpcoes = (() => {
+    const l = ZONAS_BR.slice();
+    [studio.timezone, tzDoAparelho(), tzSel].forEach(z => {
+      if (z && tzValido(z) && !l.some(x => x[0] === z)) l.push([z, nomeFuso(z) + " (" + z + ")"]);
+    });
+    return l;
+  })();
+  const saveTz = async () => {
+    const tz = tzSel;
+    const ok = await confirmDialog({
+      title: studio.timezone ? "Trocar o fuso do studio?" : "Confirmar o fuso do studio?",
+      body: `Fuso: ${rotuloFuso(tz)}. Os horários já marcados NÃO mudam (14h continua 14h). O que muda é só como o app calcula "hoje", "amanhã" e quais horários já passaram.`,
+      confirmLabel: studio.timezone ? "Trocar fuso" : "Confirmar"
+    });
+    if (!ok) return;
+    setSavingTz(true);
+    try {
+      await DB.saveTimezone(studio.id, tz);
+      setStudioTz(tz);
+      updateStudio(st => ({
+        ...st,
+        timezone: tz
+      }));
+      toast("Fuso horário salvo");
+    } catch (e) {
+      console.error(e);
+      toast(/timezone/i.test(String(e.message || "")) && !/não gravou/.test(String(e.message || "")) ? "Falta rodar o SQL do fuso horário no Supabase (sql20)." : "Não foi possível salvar o fuso: " + (e.message || "tente novamente"), "error");
+    }
+    setSavingTz(false);
+  };
   const [name, setName] = useState(studio.name);
   const [whatsapp, setWhatsapp] = useState(studio.whatsappNumber);
   const [saving, setSaving] = useState(false);
@@ -9764,6 +9894,52 @@ function ConfigTab({
       marginBottom: 4
     }
   }, React.createElement(Icon, {
+    name: "clock",
+    size: 16,
+    style: {
+      marginRight: 6,
+      color: "var(--lilac)"
+    }
+  }), "Fuso horário do studio"), React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-2)",
+      marginBottom: 12,
+      lineHeight: 1.6
+    }
+  }, "É o fuso da cidade onde você atende. Ele decide o que é \"hoje\", \"amanhã\" e quais horários já passaram, não importa onde o seu celular esteja. ", !studio.timezone && React.createElement("b", {
+    style: {
+      color: "var(--gold)"
+    }
+  }, "Ainda não confirmado: confira abaixo e salve.")), React.createElement(Field, {
+    label: "Cidade / fuso"
+  }, React.createElement("select", {
+    value: tzSel,
+    onChange: e => setTzSel(e.target.value)
+  }, tzOpcoes.map(z => React.createElement("option", {
+    key: z[0],
+    value: z[0]
+  }, z[1])))), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      marginBottom: 12
+    }
+  }, "Seu aparelho está em: ", rotuloFuso(tzDoAparelho())), React.createElement("button", {
+    className: "btn btn-primary",
+    onClick: saveTz,
+    disabled: savingTz || tzSel === studio.timezone,
+    style: {
+      opacity: savingTz || tzSel === studio.timezone ? 0.6 : 1
+    }
+  }, savingTz ? "Salvando..." : studio.timezone ? "Salvar fuso" : "Confirmar fuso")), React.createElement("div", {
+    className: "card"
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      marginBottom: 4
+    }
+  }, React.createElement(Icon, {
     name: "whatsapp",
     size: 16,
     style: {
@@ -10110,6 +10286,11 @@ function StudioApp({
   onLogout
 }) {
   const [active, setActive] = useState("agenda");
+  useEffect(() => {
+    const f = () => setActive("config");
+    window.addEventListener("bch-ir-config", f);
+    return () => window.removeEventListener("bch-ir-config", f);
+  }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
   const [fullStudio, setFullStudio] = useState(studio);
@@ -10207,6 +10388,7 @@ function StudioApp({
       window.removeEventListener("focus", refresh);
     };
   }, [loadingData, studio.id]);
+  setStudioTz(fullStudio.timezone);
   if (loadingData) return React.createElement(LoadingScreen, null);
   const bs = billingStatus(fullStudio);
   if (bs === "cancelado" || bs === "bloqueado") {
@@ -11594,6 +11776,7 @@ function PublicBookingPage({
       }, "Voltar para o início")
     }));
   }
+  setStudioTz(studio.timezone);
   const days = Array.from({
     length: 7
   }, (_, i) => addDays(todayISO(), i));
@@ -11606,8 +11789,7 @@ function PublicBookingPage({
   const dayAppointments = appointments.filter(a => a.date === date && a.status !== "cancelado");
   const horario = getHorario(studio);
   const diaAberto = horario.dias.includes(new Date(date + "T12:00:00").getDay());
-  const nowD = new Date();
-  const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+  const nowMin = nowMinStudio();
   const slots = !diaAberto ? [] : buildSlots(horario, selectedDuration).filter(t => !(date === todayISO() && timeToMin(t) <= nowMin));
   const isSlotTaken = t => {
     const startNew = timeToMin(t);
@@ -11719,7 +11901,7 @@ function PublicBookingPage({
         marginBottom: 18,
         fontSize: 14.5
       }
-    }, service?.name, " no dia ", fmtDate(date), " às ", time, ". Recebemos seu pedido — o studio vai confirmar em breve. Guarde essa data, e fique de olho no WhatsApp."), React.createElement("div", {
+    }, service?.name, " no dia ", fmtDate(date), " às ", time, studio.timezone && tzValido(studio.timezone) ? ` (horário de ${nomeFuso(studio.timezone)})` : "", ". Recebemos seu pedido — o studio vai confirmar em breve. Guarde essa data, e fique de olho no WhatsApp."), React.createElement("div", {
       className: "badge badge-warning"
     }, React.createElement(Icon, {
       name: "clock",
@@ -11774,7 +11956,13 @@ function PublicBookingPage({
       fontSize: 12.5,
       color: "var(--text-2)"
     }
-  }, "Agende seu horário online"), studio.endereco && React.createElement("a", {
+  }, "Agende seu horário online"), studio.timezone && tzValido(studio.timezone) && React.createElement("p", {
+    style: {
+      fontSize: 11.5,
+      color: "var(--text-2)",
+      opacity: 0.85
+    }
+  }, "Horários de ", rotuloFuso(studio.timezone)), studio.endereco && React.createElement("a", {
     href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(studio.endereco),
     target: "_blank",
     rel: "noopener noreferrer",
