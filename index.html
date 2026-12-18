@@ -723,6 +723,69 @@ function formatPhone(v) {
   return v || "";
 }
 let _confirmOpen = null;
+const isoParaBR = iso => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
+};
+const brParaISO = t => {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(t || "");
+  if (!m) return null;
+  const d = Number(m[1]),
+    mo = Number(m[2]),
+    y = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d || y < 1900) return null;
+  return `${m[3]}-${m[2]}-${m[1]}`;
+};
+function DateBR({
+  value,
+  onChange,
+  style,
+  ...rest
+}) {
+  const [txt, setTxt] = useState(isoParaBR(value));
+  useEffect(() => {
+    if ((brParaISO(txt) || "") !== (value || "")) setTxt(isoParaBR(value));
+  }, [value]);
+  const mudou = e => {
+    const dig = e.target.value.replace(/\D/g, "").slice(0, 8);
+    let t = dig;
+    if (dig.length > 4) t = dig.slice(0, 2) + "/" + dig.slice(2, 4) + "/" + dig.slice(4);else if (dig.length > 2) t = dig.slice(0, 2) + "/" + dig.slice(2);
+    setTxt(t);
+    if (t === "") {
+      onChange({
+        target: {
+          value: ""
+        }
+      });
+      return;
+    }
+    const iso = brParaISO(t);
+    if (iso) onChange({
+      target: {
+        value: iso
+      }
+    });
+  };
+  const invalido = txt.length === 10 && !brParaISO(txt);
+  return React.createElement("input", {
+    type: "text",
+    inputMode: "numeric",
+    autoComplete: "off",
+    placeholder: "dd/mm/aaaa",
+    maxLength: 10,
+    value: txt,
+    onChange: mudou,
+    onBlur: () => setTxt(isoParaBR(value)),
+    style: {
+      ...style,
+      ...(invalido ? {
+        borderColor: "var(--danger)"
+      } : {})
+    },
+    ...rest
+  });
+}
 function confirmDialog(opts) {
   return new Promise(resolve => {
     if (!_confirmOpen) {
@@ -1605,6 +1668,35 @@ const DB = {
     } = await supabaseClient.from("clients").select("birthday_greeted_year").eq("id", clientId).limit(1);
     if (e2) throw e2;
     if (!data || !data[0] || Number(data[0].birthday_greeted_year) !== year) throw new Error("O banco não gravou a alteração");
+  },
+  async clienteSoDoPedido(clientId, idsRecusados) {
+    try {
+      const {
+        data: cl,
+        error: e1
+      } = await supabaseClient.from("clients").select("id,created_at,notes,birthdate").eq("id", clientId).limit(1);
+      if (e1 || !cl || !cl[0] || !cl[0].created_at) return false;
+      if (cl[0].notes && String(cl[0].notes).trim() || cl[0].birthdate) return false;
+      const {
+        data: ap,
+        error: e2
+      } = await supabaseClient.from("appointments").select("id,created_at").eq("client_id", clientId).limit(500);
+      if (e2 || !ap) return false;
+      const outros = ap.filter(a => !idsRecusados.includes(a.id));
+      if (outros.length > 0) return false;
+      const dosPedidos = ap.filter(a => idsRecusados.includes(a.id) && a.created_at);
+      if (!dosPedidos.length) return false;
+      const tc = new Date(cl[0].created_at).getTime();
+      if (!dosPedidos.every(a => Math.abs(new Date(a.created_at).getTime() - tc) < 3 * 60 * 1000)) return false;
+      const {
+        data: pg,
+        error: e3
+      } = await supabaseClient.from("client_payments").select("id").eq("client_id", clientId).limit(1);
+      if (e3 || pg && pg.length > 0) return false;
+      return true;
+    } catch (e) {
+      return false;
+    }
   },
   async deleteClient(clientId) {
     const {
@@ -4966,8 +5058,7 @@ function PaymentModal({
     value: m.id
   }, m.label)))), React.createElement(Field, {
     label: "Data do pagamento"
-  }, React.createElement("input", {
-    type: "date",
+  }, React.createElement(DateBR, {
     value: paidAt,
     onChange: e => setPaidAt(e.target.value),
     style: inputStyle
@@ -5098,8 +5189,7 @@ function ClientPaymentsTab({
       display: "block",
       marginBottom: 4
     }
-  }, "De"), React.createElement("input", {
-    type: "date",
+  }, "De"), React.createElement(DateBR, {
     value: startDate,
     onChange: e => setStartDate(e.target.value),
     style: inputStyle
@@ -5110,8 +5200,7 @@ function ClientPaymentsTab({
       display: "block",
       marginBottom: 4
     }
-  }, "Até"), React.createElement("input", {
-    type: "date",
+  }, "Até"), React.createElement(DateBR, {
     value: endDate,
     onChange: e => setEndDate(e.target.value),
     style: inputStyle
@@ -6207,12 +6296,23 @@ function AgendaTab({
     try {
       const linhas = alvo && alvo.groupId ? studio.appointments.filter(x => x.groupId === alvo.groupId && x.date === alvo.date && x.status === "pendente") : [];
       const ids = linhas.length > 1 ? linhas.map(x => x.id) : [id];
+      const apagarCli = alvo && alvo.clientId ? await DB.clienteSoDoPedido(alvo.clientId, ids) : false;
       if (ids.length > 1) await DB.deleteAppointments(ids, alvo.groupId, alvo.date);else await DB.deleteAppointment(id);
+      let cliRemovido = false;
+      if (apagarCli) {
+        try {
+          await DB.deleteClient(alvo.clientId);
+          cliRemovido = true;
+        } catch (e2) {
+          console.error(e2);
+        }
+      }
       updateStudio(st => ({
         ...st,
-        appointments: st.appointments.filter(a => !ids.includes(a.id))
+        appointments: st.appointments.filter(a => !ids.includes(a.id)),
+        clients: cliRemovido ? st.clients.filter(c => c.id !== alvo.clientId) : st.clients
       }));
-      toast("Agendamento recusado e removido", "info");
+      toast(cliRemovido ? "Pedido recusado; cadastro novo da cliente removido" : "Agendamento recusado e removido", "info");
     } catch (e) {
       console.error(e);
       toast("Não foi possível recusar: " + (e.message || "tente novamente"), "error");
@@ -7936,15 +8036,13 @@ function PaymentsTab({
     }
   }, React.createElement("div", null, React.createElement("label", {
     style: lab
-  }, "De"), React.createElement("input", {
-    type: "date",
+  }, "De"), React.createElement(DateBR, {
     value: startDate,
     onChange: e => setStartDate(e.target.value),
     style: inputStyle
   })), React.createElement("div", null, React.createElement("label", {
     style: lab
-  }, "Até"), React.createElement("input", {
-    type: "date",
+  }, "Até"), React.createElement(DateBR, {
     value: endDate,
     onChange: e => setEndDate(e.target.value),
     style: inputStyle
@@ -8976,15 +9074,13 @@ function ReportTab({
     }
   }, React.createElement("div", null, React.createElement("label", {
     style: lab
-  }, "De"), React.createElement("input", {
-    type: "date",
+  }, "De"), React.createElement(DateBR, {
     value: manIni,
     onChange: e => setManIni(e.target.value),
     style: inputStyle
   })), React.createElement("div", null, React.createElement("label", {
     style: lab
-  }, "Até"), React.createElement("input", {
-    type: "date",
+  }, "Até"), React.createElement(DateBR, {
     value: manFim,
     onChange: e => setManFim(e.target.value),
     style: inputStyle
