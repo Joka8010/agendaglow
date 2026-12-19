@@ -708,9 +708,15 @@ function buildSlots(h, duration) {
     step = h.intervalo || 30;
   const aIni = h.almocoIni ? _toMin(h.almocoIni) : null,
     aFim = h.almocoFim ? _toMin(h.almocoFim) : null;
+  const temAlmoco = aIni != null && aFim != null && aFim > aIni;
   for (let m = ini; m + duration <= fim; m += step) {
-    if (aIni != null && aFim != null && aFim > aIni && m < aFim && m + duration > aIni) continue;
+    if (temAlmoco && m < aFim && m + duration > aIni) continue;
     out.push(_fromMin(m));
+  }
+  if (temAlmoco && aFim > ini) {
+    const tarde = [];
+    for (let m = aFim; m + duration <= fim; m += step) tarde.push(_fromMin(m));
+    return out.filter(t => _toMin(t) + duration <= aIni).concat(tarde);
   }
   return out;
 }
@@ -7442,7 +7448,7 @@ function ClientsTab({
       toast("Não foi possível remover: " + (e.message || "tente novamente"), "error");
     }
   };
-  const visitsCount = clientId => studio.appointments.filter(a => a.clientId === clientId && a.status === "concluido").length;
+  const visitsCount = clientId => agruparAtendimentos(studio.appointments.filter(a => a.clientId === clientId && a.status !== "bloqueado")).filter(g => autoPagoAplica(studio, g[0].date) && (g[0].status === "confirmado" || g[0].status === "pendente") ? true : g[0].status === "concluido").length;
   const hoje = todayISO();
   const sumidas = studio.clients.map(c => {
     const ap = studio.appointments.filter(a => a.clientId === c.id && (a.status === "concluido" || a.status === "confirmado" || a.status === "pendente"));
@@ -10389,7 +10395,22 @@ function StudioApp({
   setStudio,
   onLogout
 }) {
-  const [active, setActive] = useState("agenda");
+  const TABS_OK = ["agenda", "clientes", "servicos", "faturamento", "relatorio", "pagamentos", "config"];
+  const chaveAba = "bch_aba_" + (studio && studio.id ? studio.id : "x");
+  const [active, setActiveRaw] = useState(() => {
+    try {
+      const v = localStorage.getItem(chaveAba);
+      return TABS_OK.includes(v) ? v : "agenda";
+    } catch (e) {
+      return "agenda";
+    }
+  });
+  const setActive = id => {
+    setActiveRaw(id);
+    try {
+      localStorage.setItem(chaveAba, id);
+    } catch (e) {}
+  };
   useEffect(() => {
     const f = () => setActive("config");
     window.addEventListener("bch-ir-config", f);
