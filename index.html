@@ -741,6 +741,7 @@ function DateBR({
   value,
   onChange,
   style,
+  max,
   ...rest
 }) {
   const [txt, setTxt] = useState(isoParaBR(value));
@@ -761,13 +762,13 @@ function DateBR({
       return;
     }
     const iso = brParaISO(t);
-    if (iso) onChange({
+    if (iso && !(max && iso > max)) onChange({
       target: {
         value: iso
       }
     });
   };
-  const invalido = txt.length === 10 && !brParaISO(txt);
+  const invalido = txt.length === 10 && (!brParaISO(txt) || !!(max && brParaISO(txt) > max));
   return React.createElement("input", {
     type: "text",
     inputMode: "numeric",
@@ -1602,7 +1603,8 @@ const DB = {
   async createClient(studioId, {
     name,
     phone,
-    birthdate
+    birthdate,
+    origem
   }) {
     phone = onlyDigits(phone);
     const row = {
@@ -1611,10 +1613,17 @@ const DB = {
       phone
     };
     if (birthdate) row.birthdate = birthdate;
-    const {
+    let {
       data,
       error
-    } = await supabaseClient.from("clients").insert(row).select().single();
+    } = await supabaseClient.from("clients").insert(origem ? {
+      ...row,
+      origem
+    } : row).select().single();
+    if (error && origem && /origem/i.test(String(error.message || ""))) ({
+      data,
+      error
+    } = await supabaseClient.from("clients").insert(row).select().single());
     if (error) throw error;
     return {
       id: data.id,
@@ -1674,8 +1683,9 @@ const DB = {
       const {
         data: cl,
         error: e1
-      } = await supabaseClient.from("clients").select("id,created_at,notes,birthdate").eq("id", clientId).limit(1);
+      } = await supabaseClient.from("clients").select("*").eq("id", clientId).limit(1);
       if (e1 || !cl || !cl[0] || !cl[0].created_at) return false;
+      if (cl[0].origem !== "link_publico") return false;
       if (cl[0].notes && String(cl[0].notes).trim() || cl[0].birthdate) return false;
       const {
         data: ap,
@@ -4758,8 +4768,7 @@ function AppointmentModal({
     }
   })), React.createElement(Field, {
     label: "Data"
-  }, React.createElement("input", {
-    type: "date",
+  }, React.createElement(DateBR, {
     value: date,
     onChange: e => setDate(e.target.value)
   })), React.createElement(Field, {
@@ -7135,8 +7144,7 @@ function ClientModal({
     onChange: e => setPhone(maskPhone(e.target.value))
   })), React.createElement(Field, {
     label: "Data de nascimento (opcional)"
-  }, React.createElement("input", {
-    type: "date",
+  }, React.createElement(DateBR, {
     value: birthdate,
     max: todayISO(),
     onChange: e => setBirthdate(e.target.value)
@@ -11934,7 +11942,8 @@ function PublicBookingPage({
       }
       client = client || (await DB.createClient(studio.id, {
         name: name.trim(),
-        phone
+        phone,
+        origem: "link_publico"
       }));
       const endMin = timeToMin(time) + selectedDuration;
       const endTime = `${String(Math.floor(endMin / 60)).padStart(2, "0")}:${String(endMin % 60).padStart(2, "0")}`;
