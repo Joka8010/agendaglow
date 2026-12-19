@@ -885,7 +885,10 @@ const matchClient = (c, q) => {
   const nq = normText(q);
   if (!nq) return true;
   const dq = onlyDigits(q);
-  return normText(c.name).includes(nq) || dq.length > 0 && onlyDigits(c.phone).includes(dq);
+  const semSep = t => normText(t).replace(/[\s\-_.]+/g, "");
+  const nomeOk = normText(c.name).includes(nq) || semSep(q).length > 0 && semSep(c.name).includes(semSep(q));
+  const pareceTelefone = /^[\d\s+\-().]+$/.test(String(q).trim());
+  return nomeOk || pareceTelefone && dq.length > 0 && onlyDigits(c.phone).includes(dq);
 };
 const fmtDM = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "";
 const diffDays = (a, b) => Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
@@ -5832,6 +5835,7 @@ function AgendaTab({
   const [expandido, setExpandido] = useState(null);
   const [abrirLemb, setAbrirLemb] = useState(false);
   const [abrirPend, setAbrirPend] = useState(false);
+  const [recusando, setRecusando] = useState({});
   const gruposHoje = agruparAtendimentos(studio.appointments.filter(a => a.date === todayISO() && (a.status === "confirmado" || a.status === "concluido")));
   const resumoHoje = {
     qtd: gruposHoje.length,
@@ -6299,6 +6303,7 @@ function AgendaTab({
     })), "_blank");
   };
   const rejectAppt = async id => {
+    if (recusando[id]) return;
     const alvo = studio.appointments.find(x => x.id === id);
     const nomeCli = alvo && studio.clients.find(c => c.id === alvo.clientId);
     const okRecusar = await confirmDialog({
@@ -6308,6 +6313,10 @@ function AgendaTab({
       danger: true
     });
     if (!okRecusar) return;
+    setRecusando(r => ({
+      ...r,
+      [id]: true
+    }));
     try {
       const linhas = alvo && alvo.groupId ? studio.appointments.filter(x => x.groupId === alvo.groupId && x.date === alvo.date && x.status === "pendente") : [];
       const ids = linhas.length > 1 ? linhas.map(x => x.id) : [id];
@@ -6330,8 +6339,15 @@ function AgendaTab({
       toast(cliRemovido ? "Pedido recusado; cadastro novo da cliente removido" : "Agendamento recusado e removido", "info");
     } catch (e) {
       console.error(e);
-      toast("Não foi possível recusar: " + (e.message || "tente novamente"), "error");
+      toast("Não foi possível recusar: " + (e.message || "tente novamente") + ". O pedido continua na lista.", "error");
     }
+    setRecusando(r => {
+      const n = {
+        ...r
+      };
+      delete n[id];
+      return n;
+    });
   };
   return React.createElement("div", null, React.createElement("div", {
     className: "topbar-row",
@@ -6568,14 +6584,22 @@ function AgendaTab({
       }
     }, service?.name, " · ", fmtDate(a.date), " às ", a.time)), React.createElement("button", {
       className: "btn btn-primary btn-sm",
+      disabled: !!recusando[a.id],
+      style: recusando[a.id] ? {
+        opacity: 0.5
+      } : undefined,
       onClick: () => acceptAndOffer(a)
     }, "Aceitar"), React.createElement("button", {
       className: "btn btn-ghost btn-sm",
+      disabled: !!recusando[a.id],
       style: {
-        color: "var(--danger)"
+        color: "var(--danger)",
+        ...(recusando[a.id] ? {
+          opacity: 0.7
+        } : {})
       },
       onClick: () => rejectAppt(a.id)
-    }, "Recusar"));
+    }, recusando[a.id] ? "Recusando..." : "Recusar"));
   }))), (anivHoje.length > 0 || anivRecentes.length > 0) && React.createElement("div", {
     className: "card",
     style: {
@@ -8112,11 +8136,11 @@ function PaymentsTab({
       marginTop: 10,
       color: diff > 0 ? "var(--success)" : diff < 0 ? "var(--danger)" : "var(--text-2)"
     }
-  }, pct == null ? diff === 0 ? "Sem pagamentos no mesmo período do mês passado para comparar" : "▲ Sem base para comparar: no mesmo período do mês passado não entrou nada" : diff === 0 ? "Igual ao mesmo período do mês passado" : `${diff > 0 ? "▲" : "▼"} ${Math.abs(pct).toFixed(0)}% ${diff > 0 ? "a mais" : "a menos"} que no mesmo período do mês passado (${fmtBRL(Math.abs(diff))})`, React.createElement("span", {
+  }, pct == null ? diff === 0 ? "Sem pagamentos no mesmo período do mês passado para comparar" : "▲ Sem base para comparar: no mesmo período do mês passado não entrou nada" : diff === 0 ? "Igual ao mesmo período do mês passado" : `${diff > 0 ? "▲" : "▼"} ${Math.abs(pct).toFixed(0)}% ${diff > 0 ? "a mais" : "a menos"} que o mesmo período do mês passado (${fmtBRL(ant.pago)}). Diferença: ${diff > 0 ? "+" : "−"}${fmtBRL(Math.abs(diff))}.`, React.createElement("span", {
     style: {
       color: "var(--text-2)"
     }
-  }, " · mês passado (", valido ? fmtDate(shiftMonthIso(ini, -1)) + " a " + fmtDate(shiftMonthIso(fim, -1)) : "—", "): ", fmtBRL(ant.pago))), r.pagoAuto > 0 && React.createElement("p", {
+  }, " Período comparado: ", valido ? fmtDate(shiftMonthIso(ini, -1)) + " a " + fmtDate(shiftMonthIso(fim, -1)) : "—", ".")), r.pagoAuto > 0 && React.createElement("p", {
     style: {
       fontSize: 12,
       color: "var(--text-2)",
