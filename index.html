@@ -842,6 +842,7 @@ function CalendarioPopup({
         fontSize: 14,
         fontWeight: ehHoje ? 700 : 500,
         cursor: "pointer",
+        touchAction: "manipulation",
         border: "1px solid transparent",
         background: sel ? "rgba(199,125,255,0.18)" : "transparent",
         borderColor: sel ? "var(--lilac)" : ehHoje ? "var(--text-2)" : "transparent",
@@ -926,11 +927,37 @@ function DateBRCalendario({
   const [digitando, setDigitando] = useState(false);
   const ref = useRef(null);
   const inp = useRef(null);
-  const pular = useRef(false);
   useEffect(() => {
     if (!aberto) return;
-    const fora = e => {
-      if (ref.current && !ref.current.contains(e.target)) setAberto(false);
+    const dentro = e => ref.current && ref.current.contains(e.target);
+    let ini = null;
+    const tStart = e => {
+      const t = e.touches && e.touches[0];
+      ini = t ? {
+        x: t.clientX,
+        y: t.clientY
+      } : null;
+    };
+    const tEnd = e => {
+      if (dentro(e)) return;
+      const t = e.changedTouches && e.changedTouches[0];
+      if (ini && t && (Math.abs(t.clientX - ini.x) > 10 || Math.abs(t.clientY - ini.y) > 10)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setAberto(false);
+    };
+    const mDown = e => {
+      if (!dentro(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    const clk = e => {
+      if (!dentro(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setAberto(false);
+      }
     };
     const esc = e => {
       if (e.key === "Escape") {
@@ -938,12 +965,22 @@ function DateBRCalendario({
         setAberto(false);
       }
     };
-    document.addEventListener("mousedown", fora);
-    document.addEventListener("touchstart", fora);
+    document.addEventListener("touchstart", tStart, {
+      capture: true,
+      passive: true
+    });
+    document.addEventListener("touchend", tEnd, {
+      capture: true,
+      passive: false
+    });
+    document.addEventListener("mousedown", mDown, true);
+    document.addEventListener("click", clk, true);
     window.addEventListener("keydown", esc, true);
     return () => {
-      document.removeEventListener("mousedown", fora);
-      document.removeEventListener("touchstart", fora);
+      document.removeEventListener("touchstart", tStart, true);
+      document.removeEventListener("touchend", tEnd, true);
+      document.removeEventListener("mousedown", mDown, true);
+      document.removeEventListener("click", clk, true);
       window.removeEventListener("keydown", esc, true);
     };
   }, [aberto]);
@@ -956,6 +993,20 @@ function DateBRCalendario({
     setTxt(isoParaBR(iso));
     setAberto(false);
     setDigitando(false);
+    if (inp.current) {
+      inp.current.readOnly = true;
+      inp.current.blur();
+    }
+  };
+  const digitar = () => {
+    const el = inp.current;
+    setDigitando(true);
+    setAberto(false);
+    if (el) {
+      el.readOnly = false;
+      el.setAttribute("inputmode", "numeric");
+      el.focus();
+    }
   };
   return React.createElement("div", {
     ref: ref,
@@ -965,6 +1016,7 @@ function DateBRCalendario({
   }, React.createElement("input", {
     ref: inp,
     type: "text",
+    readOnly: !digitando,
     inputMode: digitando ? "numeric" : "none",
     autoComplete: "off",
     placeholder: "dd/mm/aaaa",
@@ -972,22 +1024,20 @@ function DateBRCalendario({
     value: txt,
     onChange: mudou,
     onClick: () => {
-      if (!digitando) setAberto(true);
-    },
-    onFocus: () => {
-      if (!digitando) setAberto(true);
+      if (!digitando) {
+        setAberto(true);
+        if (inp.current) inp.current.blur();
+      }
     },
     onBlur: () => {
-      if (pular.current) {
-        pular.current = false;
-        return;
-      }
       setTxt(isoParaBR(value));
       setDigitando(false);
     },
     style: {
       ...style,
       paddingRight: 38,
+      cursor: "pointer",
+      touchAction: "manipulation",
       ...(invalido ? {
         borderColor: "var(--danger)"
       } : {})
@@ -1018,19 +1068,11 @@ function DateBRCalendario({
   }, React.createElement("button", {
     type: "button",
     className: "btn btn-ghost btn-sm",
+    style: {
+      touchAction: "manipulation"
+    },
     onMouseDown: e => e.preventDefault(),
-    onClick: () => {
-      setDigitando(true);
-      setAberto(false);
-      setTimeout(() => {
-        if (inp.current) {
-          pular.current = true;
-          inp.current.blur();
-          pular.current = false;
-          inp.current.focus();
-        }
-      }, 30);
-    }
+    onClick: digitar
   }, "Digitar a data"))));
 }
 function confirmDialog(opts) {
