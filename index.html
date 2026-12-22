@@ -743,11 +743,119 @@ const brParaISO = t => {
   if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d || y < 1900) return null;
   return `${m[3]}-${m[2]}-${m[1]}`;
 };
+function CalendarioPopup({
+  value,
+  onPick
+}) {
+  const hoje = todayISO();
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(value || "") ? value : hoje;
+  const [mes, setMes] = useState(base.slice(0, 8) + "01");
+  const {
+    year,
+    month
+  } = isoToYearMonth(mes);
+  const dias = getMonthDays(mes);
+  return React.createElement("div", {
+    className: "card",
+    style: {
+      padding: 12,
+      marginTop: 6,
+      border: "1px solid rgba(199,125,255,0.35)"
+    },
+    onMouseDown: e => e.preventDefault()
+  }, React.createElement("div", {
+    style: {
+      maxWidth: 360,
+      margin: "0 auto"
+    }
+  }, React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 10
+    }
+  }, React.createElement("button", {
+    type: "button",
+    onClick: () => setMes(addMonths(mes, -1)),
+    className: "btn btn-ghost btn-sm",
+    style: {
+      padding: 8
+    },
+    "aria-label": "Mês anterior"
+  }, React.createElement(Icon, {
+    name: "chevronLeft",
+    size: 16
+  })), React.createElement("span", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14.5
+    }
+  }, MONTH_NAMES[month - 1], " ", year), React.createElement("button", {
+    type: "button",
+    onClick: () => setMes(addMonths(mes, 1)),
+    className: "btn btn-ghost btn-sm",
+    style: {
+      padding: 8
+    },
+    "aria-label": "Próximo mês"
+  }, React.createElement(Icon, {
+    name: "chevronRight",
+    size: 16
+  }))), React.createElement("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "repeat(7,1fr)",
+      gap: 2,
+      marginBottom: 4
+    }
+  }, ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"].map(d => React.createElement("div", {
+    key: d,
+    style: {
+      textAlign: "center",
+      fontSize: 11,
+      color: "var(--text-2)",
+      fontWeight: 600
+    }
+  }, d))), React.createElement("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "repeat(7,1fr)",
+      gap: 3
+    }
+  }, dias.map((iso, i) => {
+    if (!iso) return React.createElement("div", {
+      key: "e" + i
+    });
+    const sel = iso === value,
+      ehHoje = iso === hoje;
+    return React.createElement("button", {
+      type: "button",
+      key: iso,
+      onClick: () => onPick(iso),
+      style: {
+        aspectRatio: "1",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 10,
+        fontSize: 14,
+        fontWeight: ehHoje ? 700 : 500,
+        cursor: "pointer",
+        border: "1px solid transparent",
+        background: sel ? "rgba(199,125,255,0.18)" : "transparent",
+        borderColor: sel ? "var(--lilac)" : ehHoje ? "var(--text-2)" : "transparent",
+        color: sel ? "var(--lilac)" : ehHoje ? "var(--text-0)" : "var(--text-1)"
+      }
+    }, iso.slice(8, 10));
+  }))));
+}
 function DateBR({
   value,
   onChange,
   style,
   max,
+  calendario,
   ...rest
 }) {
   const [txt, setTxt] = useState(isoParaBR(value));
@@ -775,7 +883,7 @@ function DateBR({
     });
   };
   const invalido = txt.length === 10 && (!brParaISO(txt) || !!(max && brParaISO(txt) > max));
-  return React.createElement("input", {
+  if (!calendario) return React.createElement("input", {
     type: "text",
     inputMode: "numeric",
     autoComplete: "off",
@@ -792,6 +900,138 @@ function DateBR({
     },
     ...rest
   });
+  return React.createElement(DateBRCalendario, {
+    value,
+    onChange,
+    style,
+    max,
+    txt,
+    setTxt,
+    mudou,
+    invalido,
+    rest
+  });
+}
+function DateBRCalendario({
+  value,
+  onChange,
+  style,
+  txt,
+  setTxt,
+  mudou,
+  invalido,
+  rest
+}) {
+  const [aberto, setAberto] = useState(false);
+  const [digitando, setDigitando] = useState(false);
+  const ref = useRef(null);
+  const inp = useRef(null);
+  const pular = useRef(false);
+  useEffect(() => {
+    if (!aberto) return;
+    const fora = e => {
+      if (ref.current && !ref.current.contains(e.target)) setAberto(false);
+    };
+    const esc = e => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setAberto(false);
+      }
+    };
+    document.addEventListener("mousedown", fora);
+    document.addEventListener("touchstart", fora);
+    window.addEventListener("keydown", esc, true);
+    return () => {
+      document.removeEventListener("mousedown", fora);
+      document.removeEventListener("touchstart", fora);
+      window.removeEventListener("keydown", esc, true);
+    };
+  }, [aberto]);
+  const escolher = iso => {
+    onChange({
+      target: {
+        value: iso
+      }
+    });
+    setTxt(isoParaBR(iso));
+    setAberto(false);
+    setDigitando(false);
+  };
+  return React.createElement("div", {
+    ref: ref,
+    style: {
+      position: "relative"
+    }
+  }, React.createElement("input", {
+    ref: inp,
+    type: "text",
+    inputMode: digitando ? "numeric" : "none",
+    autoComplete: "off",
+    placeholder: "dd/mm/aaaa",
+    maxLength: 10,
+    value: txt,
+    onChange: mudou,
+    onClick: () => {
+      if (!digitando) setAberto(true);
+    },
+    onFocus: () => {
+      if (!digitando) setAberto(true);
+    },
+    onBlur: () => {
+      if (pular.current) {
+        pular.current = false;
+        return;
+      }
+      setTxt(isoParaBR(value));
+      setDigitando(false);
+    },
+    style: {
+      ...style,
+      paddingRight: 38,
+      ...(invalido ? {
+        borderColor: "var(--danger)"
+      } : {})
+    },
+    ...rest
+  }), React.createElement("span", {
+    style: {
+      position: "absolute",
+      right: 12,
+      top: 0,
+      height: 44,
+      display: "flex",
+      alignItems: "center",
+      color: "var(--lilac)",
+      pointerEvents: "none"
+    }
+  }, React.createElement(Icon, {
+    name: "calendar",
+    size: 16
+  })), aberto && React.createElement(React.Fragment, null, React.createElement(CalendarioPopup, {
+    value: value,
+    onPick: escolher
+  }), React.createElement("div", {
+    style: {
+      textAlign: "right",
+      marginTop: 4
+    }
+  }, React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    onMouseDown: e => e.preventDefault(),
+    onClick: () => {
+      setDigitando(true);
+      setAberto(false);
+      setTimeout(() => {
+        if (inp.current) {
+          pular.current = true;
+          inp.current.blur();
+          pular.current = false;
+          inp.current.focus();
+        }
+      }, 30);
+    }
+  }, "Digitar a data"))));
 }
 function confirmDialog(opts) {
   return new Promise(resolve => {
@@ -4778,6 +5018,7 @@ function AppointmentModal({
   })), React.createElement(Field, {
     label: "Data"
   }, React.createElement(DateBR, {
+    calendario: true,
     value: date,
     onChange: e => setDate(e.target.value)
   })), React.createElement(Field, {
