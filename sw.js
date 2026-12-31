@@ -82,3 +82,42 @@ self.addEventListener('fetch', (e) => {
     })());
   }
 });
+
+/* ============================================================
+   AVISOS (notificações push) — recebe o aviso e abre o app ao tocar.
+   Esta parte é independente do cache acima: não altera abertura rápida nem modo offline.
+   ============================================================ */
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (err) { d = {}; }
+  const titulo = (typeof d.titulo === 'string' && d.titulo) ? d.titulo.slice(0, 80) : 'Buchiron Agenda';
+  const corpo = (typeof d.corpo === 'string' && d.corpo) ? d.corpo.slice(0, 240) : 'Você tem uma novidade na agenda.';
+  // Todo push precisa mostrar um aviso (regra do iPhone); por isso sempre mostra, mesmo com dados incompletos.
+  e.waitUntil(self.registration.showNotification(titulo, {
+    body: corpo,
+    icon: '/icons/icon-192.png',
+    badge: '/icons/badge-96.png',
+    tag: (typeof d.tag === 'string' && d.tag) ? d.tag.slice(0, 80) : 'bch-aviso',
+    renotify: true,
+    data: { tipo: d.tipo || '', studio: d.studio || '', url: d.url || '/' },
+  }));
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const d = e.notification.data || {};
+  const ehPedido = d.tipo === 'pedido';
+  const alvo = ehPedido ? ('/?abrir=aguardando&e=' + encodeURIComponent(d.studio || '')) : '/';
+  e.waitUntil((async () => {
+    const lista = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of lista) {
+      let mesmaOrigem = false;
+      try { mesmaOrigem = new URL(c.url).origin === self.location.origin; } catch (err) {}
+      if (!mesmaOrigem) continue;
+      try { if ('focus' in c) await c.focus(); } catch (err) {}
+      if (ehPedido) { try { c.postMessage({ tipo: 'bch-abrir-aguardando', studio: d.studio || '' }); } catch (err) {} }
+      return;
+    }
+    if (self.clients.openWindow) await self.clients.openWindow(alvo);
+  })());
+});
