@@ -71,6 +71,11 @@ html,body{background:#0F0D12;margin:0}
 </style>
 
 
+<script>
+/* Toque na notificação de pedido: guarda a "ordem" (vale 1 hora) e limpa o endereço. O app abre em "Aguardando aprovação" quando a conta certa estiver logada. */
+(function () { try { var q = new URLSearchParams(location.search); if (q.get('abrir') === 'aguardando') { localStorage.setItem('bch_abrir', JSON.stringify({ e: String(q.get('e') || '').slice(0, 64), t: Date.now() })); q.delete('abrir'); q.delete('e'); var r = q.toString(); history.replaceState(null, '', location.pathname + (r ? '?' + r : '') + location.hash); } } catch (e) {} })();
+</script>
+
 <!-- Service Worker (arquivo /sw.js): abre rápido e funciona sem internet -->
 <script>
 if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
@@ -1479,6 +1484,470 @@ const splashOff = () => {
     if (window.__bchSplashOff) window.__bchSplashOff();
   } catch (e) {}
 };
+const PUSH_SO_PARA = ["joao-cesar"];
+const pushLiberado = studio => !PUSH_SO_PARA || PUSH_SO_PARA.indexOf(studio && studio.slug) >= 0;
+const PUSH_OK = () => {
+  try {
+    return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  } catch (e) {
+    return false;
+  }
+};
+const ehIOS = () => {
+  try {
+    return /iphone|ipad|ipod/i.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  } catch (e) {
+    return false;
+  }
+};
+const ehInstalado = () => {
+  try {
+    return !!(window.navigator.standalone || window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+  } catch (e) {
+    return false;
+  }
+};
+const lsPushAtivo = sid => "bch_push_ativo_" + sid;
+const lsGet = k => {
+  try {
+    return localStorage.getItem(k);
+  } catch (e) {
+    return null;
+  }
+};
+const lsSet = (k, v) => {
+  try {
+    localStorage.setItem(k, v);
+  } catch (e) {}
+};
+const lsDel = k => {
+  try {
+    localStorage.removeItem(k);
+  } catch (e) {}
+};
+function urlB64ParaBytes(s) {
+  const p = "=".repeat((4 - s.length % 4) % 4);
+  const raw = atob((s + p).replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function bytesIguais(a, b) {
+  if (!a || !b) return false;
+  const x = new Uint8Array(a),
+    y = new Uint8Array(b);
+  if (x.length !== y.length) return false;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+const comTempoPush = (p, ms) => new Promise((ok, no) => {
+  const t = setTimeout(() => no(new Error("tempo")), ms);
+  p.then(v => {
+    clearTimeout(t);
+    ok(v);
+  }, e => {
+    clearTimeout(t);
+    no(e);
+  });
+});
+const Push = {
+  async registro() {
+    return comTempoPush(navigator.serviceWorker.ready, 4000);
+  },
+  async assinatura() {
+    try {
+      return await comTempoPush((async () => {
+        const reg = await navigator.serviceWorker.getRegistration();
+        return reg ? await reg.pushManager.getSubscription() : null;
+      })(), 3000);
+    } catch (e) {
+      return null;
+    }
+  },
+  async estado(sid) {
+    if (!PUSH_OK()) return ehIOS() && !ehInstalado() ? "instalar-ios" : "indisponivel";
+    if (Notification.permission === "denied") return "bloqueadas";
+    if (Notification.permission === "granted" && lsGet(lsPushAtivo(sid))) {
+      const sub = await this.assinatura();
+      if (sub) return "ativadas";
+    }
+    return "desativadas";
+  },
+  async ativar(sid, silencioso) {
+    if (!PUSH_OK()) return {
+      ok: false,
+      motivo: "indisponivel"
+    };
+    let perm = Notification.permission;
+    if (perm === "default" && !silencioso) {
+      try {
+        perm = await Notification.requestPermission();
+      } catch (e) {
+        perm = Notification.permission;
+      }
+    }
+    if (perm === "denied") return {
+      ok: false,
+      motivo: "bloqueado"
+    };
+    if (perm !== "granted") return {
+      ok: false,
+      motivo: "nao_decidiu"
+    };
+    let chave = "";
+    try {
+      const r = await fetch("/api/push-chave", {
+        cache: "no-store"
+      });
+      if (!r.ok) throw new Error("http " + r.status);
+      chave = (await r.json()).chave || "";
+      if (!chave) throw new Error("sem chave");
+    } catch (e) {
+      console.error("push chave:", e);
+      return {
+        ok: false,
+        motivo: "servidor"
+      };
+    }
+    let sub = null;
+    try {
+      const reg = await this.registro();
+      const bytes = urlB64ParaBytes(chave);
+      sub = await reg.pushManager.getSubscription();
+      if (sub && !bytesIguais(sub.options && sub.options.applicationServerKey, bytes)) {
+        try {
+          await sub.unsubscribe();
+        } catch (e) {}
+        sub = null;
+      }
+      if (!sub) sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: bytes
+      });
+    } catch (e) {
+      console.error("push assinar:", e);
+      return {
+        ok: false,
+        motivo: "assinar"
+      };
+    }
+    const j = sub.toJSON ? sub.toJSON() : {};
+    const k = j && j.keys || {};
+    const {
+      error
+    } = await supabaseClient.rpc("push_registrar", {
+      p_studio: sid,
+      p_endpoint: sub.endpoint,
+      p_p256dh: k.p256dh || "",
+      p_auth: k.auth || "",
+      p_ua: String(navigator.userAgent || "").slice(0, 300)
+    });
+    if (error) {
+      console.error("push registrar:", error);
+      return {
+        ok: false,
+        motivo: "registro"
+      };
+    }
+    lsSet(lsPushAtivo(sid), "1");
+    return {
+      ok: true,
+      endpoint: sub.endpoint
+    };
+  },
+  async desativar(sid) {
+    const sub = await this.assinatura();
+    if (sub) {
+      try {
+        await supabaseClient.rpc("push_remover", {
+          p_endpoint: sub.endpoint
+        });
+      } catch (e) {}
+      try {
+        await sub.unsubscribe();
+      } catch (e) {}
+    }
+    lsDel(lsPushAtivo(sid));
+  },
+  async sincronizar(sid) {
+    if (!PUSH_OK() || !lsGet(lsPushAtivo(sid)) || navigator.onLine === false) return;
+    if (Notification.permission !== "granted") {
+      lsDel(lsPushAtivo(sid));
+      return;
+    }
+    const r = await this.ativar(sid, true);
+    if (!r.ok && r.motivo === "bloqueado") lsDel(lsPushAtivo(sid));
+  },
+  async limparAoSair() {
+    try {
+      if (PUSH_OK()) {
+        const sub = await this.assinatura();
+        if (sub) {
+          try {
+            await supabaseClient.rpc("push_remover", {
+              p_endpoint: sub.endpoint
+            });
+          } catch (e) {}
+          try {
+            await sub.unsubscribe();
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    try {
+      Object.keys(localStorage).filter(k => k.indexOf("bch_push_ativo_") === 0).forEach(k => localStorage.removeItem(k));
+    } catch (e) {}
+  }
+};
+function usePushEstado(sid) {
+  const [estado, setEstado] = useState("carregando");
+  const vivo = useRef(true);
+  const recarregar = () => Push.estado(sid).then(e => {
+    if (vivo.current) setEstado(e);
+  }).catch(() => {
+    if (vivo.current) setEstado("indisponivel");
+  });
+  useEffect(() => {
+    vivo.current = true;
+    recarregar();
+    const f = () => {
+      if (document.visibilityState === "visible") recarregar();
+    };
+    document.addEventListener("visibilitychange", f);
+    window.addEventListener("focus", f);
+    return () => {
+      vivo.current = false;
+      document.removeEventListener("visibilitychange", f);
+      window.removeEventListener("focus", f);
+    };
+  }, [sid]);
+  return [estado, recarregar];
+}
+const msgPushMotivo = m => m === "bloqueado" ? "Os avisos ficaram bloqueados pelo celular. Você pode liberar nas configurações do aparelho." : m === "servidor" ? "Os avisos ainda não estão disponíveis. Tente de novo mais tarde." : m === "registro" ? "Não foi possível cadastrar este aparelho agora. Tente de novo." : m === "indisponivel" ? "Este aparelho não permite avisos." : "Não foi possível ativar os avisos agora. Tente de novo.";
+function PushCartao({
+  studio
+}) {
+  const studioId = studio.id;
+  const toast = useToast();
+  const [estado, recarregar] = usePushEstado(studioId);
+  const chD = "bch_push_card_" + studioId;
+  const [oculto, setOculto] = useState(() => {
+    const t = +lsGet(chD) || 0;
+    return !!t && Date.now() - t < 14 * 86400000;
+  });
+  const [ocupado, setOcupado] = useState(false);
+  const sessoes = (() => {
+    if (window.__bchPushSess) return window.__bchPushSess;
+    const k = "bch_push_sess_" + studioId;
+    const n = (+lsGet(k) || 0) + 1;
+    lsSet(k, String(n));
+    window.__bchPushSess = n;
+    return n;
+  })();
+  if (!pushLiberado(studio) || estado !== "desativadas" || oculto || sessoes < 2) return null;
+  if (!PUSH_OK() || Notification.permission !== "default") return null;
+  const ativar = async () => {
+    setOcupado(true);
+    const r = await Push.ativar(studioId);
+    setOcupado(false);
+    if (r.ok) {
+      toast("Avisos ativados neste aparelho 🔔");
+      recarregar();
+    } else if (r.motivo !== "nao_decidiu") {
+      toast(msgPushMotivo(r.motivo), r.motivo === "bloqueado" ? "info" : "error");
+      recarregar();
+    }
+  };
+  return React.createElement("div", {
+    style: {
+      marginBottom: 12,
+      padding: "12px 14px",
+      borderRadius: 14,
+      border: "1px solid rgba(199,125,255,0.3)",
+      background: "rgba(199,125,255,0.06)",
+      display: "flex",
+      alignItems: "center",
+      gap: 12,
+      flexWrap: "wrap"
+    }
+  }, React.createElement("span", {
+    style: {
+      display: "flex",
+      color: "var(--lilac)"
+    }
+  }, React.createElement(Icon, {
+    name: "bell",
+    size: 20
+  })), React.createElement("div", {
+    style: {
+      flex: "1 1 190px",
+      minWidth: 0
+    }
+  }, React.createElement("p", {
+    style: {
+      fontSize: 14,
+      fontWeight: 600
+    }
+  }, "Quer ser avisada de novos pedidos?"), React.createElement("p", {
+    style: {
+      fontSize: 12.5,
+      color: "var(--text-2)",
+      lineHeight: 1.5
+    }
+  }, "Você recebe uma notificação quando uma cliente pedir horário pelo seu link.")), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8
+    }
+  }, React.createElement("button", {
+    type: "button",
+    className: "btn btn-primary btn-sm",
+    onClick: ativar,
+    disabled: ocupado,
+    style: {
+      opacity: ocupado ? 0.7 : 1
+    }
+  }, ocupado ? "Ativando..." : "Ativar avisos"), React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    onClick: () => {
+      lsSet(chD, String(Date.now()));
+      setOculto(true);
+    }
+  }, "Agora não")));
+}
+function PushConfig({
+  studio
+}) {
+  const toast = useToast();
+  const [estado, recarregar] = usePushEstado(studio.id);
+  const [ocupado, setOcupado] = useState(false);
+  const ativar = async () => {
+    setOcupado(true);
+    const r = await Push.ativar(studio.id);
+    setOcupado(false);
+    if (r.ok) toast("Avisos ativados neste aparelho 🔔");else if (r.motivo !== "nao_decidiu") toast(msgPushMotivo(r.motivo), r.motivo === "bloqueado" ? "info" : "error");
+    recarregar();
+  };
+  const desativar = async () => {
+    setOcupado(true);
+    await Push.desativar(studio.id);
+    setOcupado(false);
+    toast("Avisos desativados neste aparelho", "info");
+    recarregar();
+  };
+  const testar = async () => {
+    setOcupado(true);
+    try {
+      const sub = await Push.assinatura();
+      const {
+        data
+      } = await supabaseClient.auth.getSession();
+      const tk = data && data.session && data.session.access_token;
+      const r = await fetch("/api/push-teste", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + (tk || "")
+        },
+        body: JSON.stringify({
+          endpoint: sub ? sub.endpoint : ""
+        })
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 429) toast("Você já fez vários testes seguidos. Tente de novo daqui a pouco.", "info");else if (r.ok && j.ok) toast("Aviso de teste enviado. Ele chega em instantes.");else if (r.status === 404) toast("Este aparelho ainda não está cadastrado. Desative e ative os avisos de novo.", "error");else toast("Não foi possível enviar o teste agora.", "error");
+    } catch (e) {
+      toast("Sem conexão para enviar o teste.", "error");
+    }
+    setOcupado(false);
+  };
+  if (!pushLiberado(studio)) return null;
+  const rotulo = {
+    ativadas: ["Ativadas", "badge-success"],
+    desativadas: ["Desativadas", "badge-gray"],
+    bloqueadas: ["Bloqueadas pelo celular", "badge-danger"],
+    "instalar-ios": ["Indisponíveis aqui", "badge-gray"],
+    indisponivel: ["Indisponíveis", "badge-gray"],
+    carregando: ["Verificando...", "badge-gray"]
+  }[estado] || ["", "badge-gray"];
+  return React.createElement("div", {
+    className: "card"
+  }, React.createElement("p", {
+    style: {
+      fontWeight: 600,
+      marginBottom: 4,
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      flexWrap: "wrap"
+    }
+  }, React.createElement(Icon, {
+    name: "bell",
+    size: 16,
+    style: {
+      color: "var(--lilac)"
+    }
+  }), "Avisos de novos pedidos ", React.createElement("span", {
+    className: "badge " + rotulo[1],
+    style: {
+      marginLeft: "auto"
+    }
+  }, rotulo[0])), React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-2)",
+      marginBottom: 14,
+      lineHeight: 1.6
+    }
+  }, "Receba uma notificação no celular quando uma cliente pedir horário pelo seu link. O aviso vale só para este aparelho: para receber também no outro, ative nele."), estado === "desativadas" && React.createElement("button", {
+    type: "button",
+    className: "btn btn-primary",
+    onClick: ativar,
+    disabled: ocupado,
+    style: {
+      opacity: ocupado ? 0.7 : 1
+    }
+  }, ocupado ? "Ativando..." : "Ativar neste aparelho"), estado === "ativadas" && React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap"
+    }
+  }, React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: testar,
+    disabled: ocupado
+  }, "Enviar aviso de teste"), React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: desativar,
+    disabled: ocupado
+  }, "Desativar neste aparelho")), estado === "bloqueadas" && React.createElement("div", null, React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-1)",
+      lineHeight: 1.6,
+      marginBottom: 10
+    }
+  }, "O celular está bloqueando os avisos deste app. Para liberar: ", React.createElement("b", null, "iPhone"), ": Ajustes → Notificações → Buchiron Agenda → Permitir notificações. ", React.createElement("b", null, "Android"), ": segure o ícone do app → Informações do app → Notificações → Permitir."), React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: recarregar
+  }, "Já liberei, verificar de novo")), estado === "instalar-ios" && React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-1)",
+      lineHeight: 1.6
+    }
+  }, "No iPhone, os avisos só funcionam com o app instalado na tela inicial. Toque em ", React.createElement("b", null, "Compartilhar"), " → ", React.createElement("b", null, "Adicionar à Tela de Início"), " e abra o Buchiron Agenda por lá (precisa do iOS 16.4 ou mais novo)."), estado === "indisponivel" && React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "var(--text-1)",
+      lineHeight: 1.6
+    }
+  }, ehIOS() ? "Este iPhone precisa estar com o iOS 16.4 ou mais novo para receber avisos." : "Este navegador não permite avisos. Use o Chrome no Android ou no computador, ou o app instalado na tela inicial."));
+}
 const PLAN_PRICES = {
   mensal: 19.9,
   anual: 197
@@ -2240,12 +2709,10 @@ const DB = {
     groupId,
     endTime,
     reason,
-    price
+    price,
+    origem
   }) {
-    const {
-      data,
-      error
-    } = await supabaseClient.from("appointments").insert({
+    const linha = {
       studio_id: studioId,
       client_id: clientId,
       service_id: serviceId,
@@ -2256,7 +2723,19 @@ const DB = {
       end_time: endTime,
       reason,
       price
-    }).select().single();
+    };
+    if (origem) linha.origem = origem;
+    let {
+      data,
+      error
+    } = await supabaseClient.from("appointments").insert(linha).select().single();
+    if (error && origem && /origem/i.test(String(error.message || ""))) {
+      delete linha.origem;
+      ({
+        data,
+        error
+      } = await supabaseClient.from("appointments").insert(linha).select().single());
+    }
     if (error) throw error;
     return {
       id: data.id,
@@ -6199,7 +6678,37 @@ function AgendaTab({
   const pendingAppts = studio.appointments.filter(a => a.status === "pendente" && !autoPagoAplica(studio, a.date)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const [expandido, setExpandido] = useState(null);
   const [abrirLemb, setAbrirLemb] = useState(false);
-  const [abrirPend, setAbrirPend] = useState(false);
+  const [abrirPend, setAbrirPend] = useState(() => !!(window.__bchAbrirAguardando && Date.now() - window.__bchAbrirAguardando < 15000));
+  useEffect(() => {
+    const f = () => setAbrirPend(true);
+    window.addEventListener("bch-abrir-aguardando", f);
+    return () => window.removeEventListener("bch-abrir-aguardando", f);
+  }, []);
+  useEffect(() => {
+    const marca = window.__bchAbrirAguardando;
+    if (!marca) return;
+    const resta = 15000 - (Date.now() - marca);
+    if (resta <= 0) {
+      window.__bchAbrirAguardando = 0;
+      return;
+    }
+    if (pendingAppts.length === 0) {
+      const t = setTimeout(() => {
+        window.__bchAbrirAguardando = 0;
+      }, resta);
+      return () => clearTimeout(t);
+    }
+    setAbrirPend(true);
+    const t = setTimeout(() => {
+      const el = document.getElementById("bch-aguardando");
+      if (el && el.scrollIntoView) el.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+      window.__bchAbrirAguardando = 0;
+    }, 250);
+    return () => clearTimeout(t);
+  }, [pendingAppts.length, abrirPend]);
   const [recusando, setRecusando] = useState({});
   const gruposHoje = agruparAtendimentos(studio.appointments.filter(a => a.date === todayISO() && (a.status === "confirmado" || a.status === "concluido")));
   const resumoHoje = {
@@ -6815,7 +7324,9 @@ function AgendaTab({
   }, React.createElement(Icon, {
     name: "whatsapp",
     size: 15
-  }), " Exportar horários")), tomorrowAppts.length > 0 && React.createElement(FaixaRecolhivel, {
+  }), " Exportar horários")), React.createElement(PushCartao, {
+    studio: studio
+  }), tomorrowAppts.length > 0 && React.createElement(FaixaRecolhivel, {
     aberto: abrirLemb,
     onToggle: () => setAbrirLemb(v => !v),
     cor: "var(--success)",
@@ -6905,7 +7416,12 @@ function AgendaTab({
         color: "var(--text-2)"
       }
     }, "Sem WhatsApp cadastrado"));
-  }))), pendingAppts.length > 0 && React.createElement(FaixaRecolhivel, {
+  }))), pendingAppts.length > 0 && React.createElement("div", {
+    id: "bch-aguardando",
+    style: {
+      scrollMarginTop: 96
+    }
+  }, React.createElement(FaixaRecolhivel, {
     aberto: abrirPend,
     onToggle: () => setAbrirPend(v => !v),
     cor: "#f0b429",
@@ -6965,7 +7481,7 @@ function AgendaTab({
       },
       onClick: () => rejectAppt(a.id)
     }, recusando[a.id] ? "Recusando..." : "Recusar"));
-  }))), (anivHoje.length > 0 || anivRecentes.length > 0) && React.createElement("div", {
+  })))), (anivHoje.length > 0 || anivRecentes.length > 0) && React.createElement("div", {
     className: "card",
     style: {
       marginBottom: 20,
@@ -10087,7 +10603,9 @@ function ConfigTab({
   }, React.createElement(Icon, {
     name: "copy",
     size: 16
-  }))))), React.createElement("div", {
+  }))))), React.createElement(PushConfig, {
+    studio: studio
+  }), React.createElement("div", {
     className: "card"
   }, React.createElement("p", {
     style: {
@@ -10959,6 +11477,39 @@ function StudioApp({
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", refresh);
     };
+  }, [loadingData, studio.id]);
+  useEffect(() => {
+    if (loadingData) return;
+    const abrir = () => {
+      window.__bchAbrirAguardando = Date.now();
+      setActive("agenda");
+      window.dispatchEvent(new Event("bch-abrir-aguardando"));
+    };
+    let it = null;
+    try {
+      it = JSON.parse(localStorage.getItem("bch_abrir") || "null");
+    } catch (e) {}
+    if (it) {
+      try {
+        localStorage.removeItem("bch_abrir");
+      } catch (e) {}
+      if (it.t && Date.now() - it.t < 3600000 && (!it.e || it.e === studio.id)) abrir();
+    }
+    const onMsg = ev => {
+      const d = ev && ev.data;
+      if (d && d.tipo === "bch-abrir-aguardando" && (!d.studio || d.studio === studio.id)) abrir();
+    };
+    try {
+      if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", onMsg);
+    } catch (e) {}
+    return () => {
+      try {
+        if (navigator.serviceWorker) navigator.serviceWorker.removeEventListener("message", onMsg);
+      } catch (e) {}
+    };
+  }, [loadingData, studio.id]);
+  useEffect(() => {
+    if (!loadingData && pushLiberado(studio)) Push.sincronizar(studio.id).catch(() => {});
   }, [loadingData, studio.id]);
   setStudioTz(fullStudio.timezone);
   if (loadingData) return React.createElement(LoadingScreen, null);
@@ -12441,7 +12992,8 @@ function PublicBookingPage({
         date,
         time,
         endTime,
-        status: "pendente"
+        status: "pendente",
+        origem: "link_publico"
       });
       setDone(true);
     } catch (e) {
@@ -12930,6 +13482,7 @@ function Root() {
     } = supabaseClient.auth.onAuthStateChange(async (event, session) => {
       if (event === "SIGNED_OUT") {
         limparSnap();
+        Push.limparAoSair();
         setAuthUser(null);
         setIsAdmin(false);
         setCurrentStudio(null);
@@ -13125,6 +13678,10 @@ function Root() {
     };
   };
   const logout = async () => {
+    limparSnap();
+    try {
+      await Promise.race([Push.limparAoSair(), new Promise(r => setTimeout(r, 1500))]);
+    } catch (e) {}
     limparSnap();
     await supabaseClient.auth.signOut();
     setAuthUser(null);
