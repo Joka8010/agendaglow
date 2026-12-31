@@ -11343,7 +11343,7 @@ function StudioApp({
     if (!loadingData) splashOff();
   }, [loadingData]);
   useEffect(() => {
-    if (fresh) commit({
+    if (fresh && fresh.id === latest.current.id) commit({
       ...latest.current,
       ...fresh
     });
@@ -13483,6 +13483,7 @@ function Root() {
       if (event === "SIGNED_OUT") {
         limparSnap();
         Push.limparAoSair();
+        setFreshStudio(null);
         setAuthUser(null);
         setIsAdmin(false);
         setCurrentStudio(null);
@@ -13684,6 +13685,7 @@ function Root() {
     } catch (e) {}
     limparSnap();
     await supabaseClient.auth.signOut();
+    setFreshStudio(null);
     setAuthUser(null);
     setIsAdmin(false);
     setCurrentStudio(null);
